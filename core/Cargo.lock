@@ -506,6 +506,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "dandelion-cli"
+version = "0.1.0"
+dependencies = [
+ "dandelion-client",
+]
+
+[[package]]
+name = "dandelion-client"
+version = "0.1.0"
+dependencies = [
+ "dandelion-core",
+]
+
+[[package]]
+name = "dandelion-core"
+version = "0.1.0"
+
+[[package]]
+name = "dandelion-gateway"
+version = "0.1.0"
+dependencies = [
+ "dandelion-core",
+]
+
+[[package]]
 name = "data-encoding"
 version = "2.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

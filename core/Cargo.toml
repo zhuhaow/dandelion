@@ -1,3 +1,19 @@
+[workspace]
+members = [
+    ".",
+    "crates/core",
+    "crates/gateway",
+    "crates/client",
+    "crates/cli",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Zhuhao Wang <zhuhaow@gmail.com>"]
+
 [package]
 name = "dandelion"
 version = "0.1.0"
