@@ -7,6 +7,7 @@ pub mod stream;
 pub mod tcp;
 
 pub use auth::{AuthRequest, AuthResponse, AuthStatus};
+pub(crate) use codec::validate_ipv4_packet;
 pub use datagram::{
     split_datagram, DatagramReassembler, EncodedDatagram, DEFAULT_REASSEMBLY_SLOTS,
     DEFAULT_REASSEMBLY_TIMEOUT,
