@@ -1,22 +1,19 @@
 use super::{
-    read_quic_handshake_frame, send_h3_tcp_resp,
-    stream::{H3PacketReceiver, H3PacketSender, H3PendingTcpStream},
+    read_quic_tcp_connect_req,
+    stream::{H3ProxyStream, H3UdpReceiver, H3UdpSender},
     CloseOnDrop, H3Config, H3_ALPN,
 };
 use crate::{
     auth::{Endpoint, Route, ServerAuth},
     transport::{
-        decoy_response, tls, PacketReceiver, PacketSender, PendingTcpStream, ServerHandler,
-        TransportError, GRACEFUL_SHUTDOWN_TIMEOUT, HANDSHAKE_READ_TIMEOUT, MAX_AUTH_REQ_BYTES,
-        MAX_TCP_REQ_BYTES,
+        decoy_response, encode_tcp_resp, tls, PendingTcpStream, ProxyStream, ServerHandler,
+        TransportError, UdpReceiver, UdpSender, GRACEFUL_SHUTDOWN_TIMEOUT, HANDSHAKE_READ_TIMEOUT,
+        MAX_AUTH_PADDING_BYTES,
     },
-    wire::{
-        AuthRequest, AuthResponse, QuicStreamType, TcpConnectReq, TcpConnectStatus, WireError,
-        AUTH_SUCCESS_STATUS,
-    },
+    wire::TcpConnectStatus,
 };
-use bytes::{Buf, BufMut, Bytes, BytesMut};
-use http::{header::CONTENT_TYPE, Response};
+use bytes::{Buf, Bytes};
+use http::{header::CONTENT_TYPE, Response, StatusCode};
 use quinn::crypto::rustls::QuicServerConfig;
 use rustls::ServerConfig;
 use std::{future::Future, net::SocketAddr, sync::Arc, time::Duration};
@@ -31,10 +28,12 @@ async fn send_h3_response(
         .send_response(head)
         .await
         .map_err(|e| TransportError::Http(e.to_string()))?;
-    stream
-        .send_data(body)
-        .await
-        .map_err(|e| TransportError::Http(e.to_string()))?;
+    if !body.is_empty() {
+        stream
+            .send_data(body)
+            .await
+            .map_err(|e| TransportError::Http(e.to_string()))?;
+    }
     stream
         .finish()
         .await
@@ -52,20 +51,110 @@ async fn send_h3_decoy(
     send_h3_response(stream, head, body).await
 }
 
-async fn send_h3_auth_response(
+async fn send_h3_auth_ok(
     stream: &mut h3::server::RequestStream<h3_quinn::BidiStream<Bytes>, Bytes>,
-    resp_frame: AuthResponse,
+    max_padding: usize,
 ) -> Result<(), TransportError> {
-    let mut out = BytesMut::new();
-    resp_frame.encode(&mut out)?;
-
     let head = Response::builder()
-        .status(AUTH_SUCCESS_STATUS)
+        .status(StatusCode::OK)
         .header(CONTENT_TYPE, "application/octet-stream")
         .body(())
-        .expect("static 233 H3 response is always valid");
+        .expect("static 200 OK H3 response is always valid");
 
-    send_h3_response(stream, head, out.freeze()).await
+    send_h3_response(stream, head, tls::random_padding(max_padding)).await
+}
+
+async fn authenticate_h3(
+    h3_conn: &mut h3::server::Connection<h3_quinn::Connection, Bytes>,
+    auth: &ServerAuth,
+    max_padding: usize,
+    conn_shutdown: &mut watch::Receiver<bool>,
+) -> Result<Option<String>, TransportError> {
+    loop {
+        let resolver = tokio::select! {
+            _ = conn_shutdown.changed() => return Ok(None),
+            res = h3_conn.accept() => match res.map_err(|e| TransportError::Http(e.to_string()))? {
+                Some(resolver) => resolver,
+                None => return Ok(None),
+            },
+        };
+
+        let handled = tokio::time::timeout(HANDSHAKE_READ_TIMEOUT, async {
+            let (req, mut stream) = resolver
+                .resolve_request()
+                .await
+                .map_err(|e| TransportError::Http(e.to_string()))?;
+
+            let Route::Authenticated {
+                endpoint: Endpoint::Auth,
+                user_id,
+            } = auth.classify(req.method(), req.uri(), req.headers())
+            else {
+                send_h3_decoy(&mut stream).await?;
+                return Ok::<_, TransportError>(None);
+            };
+            let user_id = user_id.to_owned();
+
+            let mut total_len = 0usize;
+            loop {
+                match stream.recv_data().await {
+                    Ok(Some(chunk)) => {
+                        total_len = total_len.saturating_add(chunk.remaining());
+                        if total_len > MAX_AUTH_PADDING_BYTES {
+                            send_h3_decoy(&mut stream).await?;
+                            return Ok(None);
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(_) => {
+                        send_h3_decoy(&mut stream).await?;
+                        return Ok(None);
+                    }
+                }
+            }
+
+            send_h3_auth_ok(&mut stream, max_padding).await?;
+            Ok(Some(user_id))
+        })
+        .await
+        .map_err(|_| TransportError::Http("H3 auth request timed out".to_owned()))??;
+
+        if let Some(user_id) = handled {
+            return Ok(Some(user_id));
+        }
+    }
+}
+
+async fn handle_quic_tcp_stream<H: ServerHandler>(
+    mut send: quinn::SendStream,
+    mut recv: quinn::RecvStream,
+    user_id: String,
+    max_padding: usize,
+    handler: Arc<H>,
+) {
+    let handshake =
+        tokio::time::timeout(HANDSHAKE_READ_TIMEOUT, read_quic_tcp_connect_req(&mut recv))
+            .await
+            .unwrap_or_else(|_| Err(TransportError::Quic("tcp handshake timed out".to_owned())));
+
+    match handshake {
+        Ok((tcp_req, initial_read)) => {
+            let stream = ProxyStream::new_server_h3(H3ProxyStream::new(send, recv), initial_read);
+            let pending = PendingTcpStream::new(stream, max_padding);
+            handler.handle_tcp(user_id, tcp_req, pending).await;
+        }
+        Err(err) => {
+            tracing::debug!(
+                "invalid QUIC tcp proxy handshake from user {}: {}",
+                user_id,
+                err
+            );
+            if let Ok(encoded) = encode_tcp_resp(TcpConnectStatus::InvalidRequest, max_padding) {
+                let _ = send.write_all(&encoded).await;
+            }
+            let _ = send.finish();
+        }
+    }
 }
 
 /// QUIC + HTTP/3 server with one-shot auth unwrapping into raw QUIC streams and datagrams.
@@ -194,95 +283,24 @@ impl H3Server {
             .await
             .map_err(|e| TransportError::Http(e.to_string()))?;
 
-        // Phase 1: HTTP/3 authentication (serve 404 decoy until a valid /auth succeeds).
-        let user_id = loop {
-            let resolver = tokio::select! {
-                _ = conn_shutdown.changed() => return Ok(()),
-                res = h3_conn.accept() => match res.map_err(|e| TransportError::Http(e.to_string()))? {
-                    Some(resolver) => resolver,
-                    None => return Ok(()),
-                },
-            };
-
-            let handled = tokio::time::timeout(HANDSHAKE_READ_TIMEOUT, async {
-                let (req, mut stream) = resolver
-                    .resolve_request()
-                    .await
-                    .map_err(|e| TransportError::Http(e.to_string()))?;
-
-                let (endpoint, user_id) =
-                    match auth.classify(req.method(), req.uri(), req.headers()) {
-                        Route::Authenticated { endpoint, user_id } => {
-                            (endpoint, user_id.to_owned())
-                        }
-                        Route::Decoy => {
-                            send_h3_decoy(&mut stream).await?;
-                            return Ok::<_, TransportError>(None);
-                        }
-                    };
-
-                if endpoint != Endpoint::Auth {
-                    send_h3_decoy(&mut stream).await?;
-                    return Ok(None);
-                }
-
-                let mut buf = BytesMut::new();
-                loop {
-                    match stream.recv_data().await {
-                        Ok(Some(chunk)) => {
-                            if buf.len().saturating_add(chunk.remaining()) > MAX_AUTH_REQ_BYTES {
-                                send_h3_decoy(&mut stream).await?;
-                                return Ok(None);
-                            }
-                            buf.put(chunk);
-                        }
-                        Ok(None) => break,
-                        Err(_) => {
-                            send_h3_decoy(&mut stream).await?;
-                            return Ok(None);
-                        }
-                    }
-                }
-
-                match AuthRequest::try_decode(&mut buf) {
-                    Ok(Some(_)) if buf.is_empty() => {
-                        send_h3_auth_response(
-                            &mut stream,
-                            AuthResponse::ok(tls::random_padding(config.max_handshake_padding)),
-                        )
-                        .await?;
-                        Ok(Some(user_id))
-                    }
-                    Err(WireError::UnsupportedVersion(_)) => {
-                        send_h3_auth_response(
-                            &mut stream,
-                            AuthResponse::unsupported_version(tls::random_padding(
-                                config.max_handshake_padding,
-                            )),
-                        )
-                        .await?;
-                        Ok(None)
-                    }
-                    _ => {
-                        send_h3_decoy(&mut stream).await?;
-                        Ok(None)
-                    }
-                }
-            })
-            .await
-            .map_err(|_| TransportError::Http("H3 auth request timed out".to_owned()))??;
-
-            if let Some(user_id) = handled {
-                break user_id;
-            }
+        // Phase 1: HTTP/3 authentication (serve 404 decoy until a valid /v1/auth succeeds).
+        let Some(user_id) = authenticate_h3(
+            &mut h3_conn,
+            &auth,
+            config.max_handshake_padding,
+            conn_shutdown,
+        )
+        .await?
+        else {
+            return Ok(());
         };
 
         // Phase 2: Unwrap to raw QUIC — keep `h3_conn` in scope (unpolled) so H3 control/QPACK
         // streams stay open while dispatching DATAGRAMs and raw bi-streams.
-        tokio::spawn(handler.handle_ip_tunnel(
+        tokio::spawn(handler.handle_udp(
             user_id.clone(),
-            PacketSender::from_h3(H3PacketSender::new(conn.clone())),
-            PacketReceiver::from_h3(H3PacketReceiver::new(conn.clone())),
+            UdpSender::from_h3(H3UdpSender::new(conn.clone())),
+            UdpReceiver::from_h3(H3UdpReceiver::new(conn.clone())),
         ));
 
         loop {
@@ -294,66 +312,14 @@ impl H3Server {
                 }
                 bi = conn.accept_bi() => {
                     match bi {
-                        Ok((mut send, mut recv)) => {
-                            let user_id = user_id.clone();
-                            let handler = handler.clone();
-                            let max_padding = config.max_handshake_padding;
-                            tokio::spawn(async move {
-                                let handshake = tokio::time::timeout(
-                                    HANDSHAKE_READ_TIMEOUT,
-                                    read_quic_handshake_frame(
-                                        &mut recv,
-                                        MAX_TCP_REQ_BYTES,
-                                        {
-                                            let mut stream_type = None;
-                                            move |buf| {
-                                                if stream_type.is_none() {
-                                                    stream_type = QuicStreamType::try_decode(buf)?;
-                                                }
-                                                match stream_type {
-                                                    Some(QuicStreamType::TcpProxy) => {
-                                                        TcpConnectReq::try_decode(buf)
-                                                    }
-                                                    None => Ok(None),
-                                                }
-                                            }
-                                        },
-                                    ),
-                                )
-                                .await
-                                .unwrap_or_else(|_| {
-                                    Err(TransportError::Quic(
-                                        "tcp handshake timed out".to_owned(),
-                                    ))
-                                });
-                                match handshake {
-                                    Ok((tcp_req, initial_read)) => {
-                                        let pending = PendingTcpStream::from_h3(
-                                            H3PendingTcpStream::new(
-                                                send,
-                                                recv,
-                                                initial_read,
-                                                max_padding,
-                                            ),
-                                        );
-                                        handler.handle_tcp(user_id, tcp_req, pending).await;
-                                    }
-                                    Err(err) => {
-                                        tracing::debug!(
-                                            "invalid QUIC tcp proxy handshake from user {}: {}",
-                                            user_id,
-                                            err
-                                        );
-                                        let _ = send_h3_tcp_resp(
-                                            &mut send,
-                                            TcpConnectStatus::InvalidRequest,
-                                            max_padding,
-                                        )
-                                        .await;
-                                        let _ = send.finish();
-                                    }
-                                }
-                            });
+                        Ok((send, recv)) => {
+                            tokio::spawn(handle_quic_tcp_stream(
+                                send,
+                                recv,
+                                user_id.clone(),
+                                config.max_handshake_padding,
+                                handler.clone(),
+                            ));
                         }
                         Err(quinn::ConnectionError::ApplicationClosed(_))
                         | Err(quinn::ConnectionError::LocallyClosed) => return Ok(()),

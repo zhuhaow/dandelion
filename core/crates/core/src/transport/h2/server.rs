@@ -1,22 +1,20 @@
 use super::{
-    read_bounded_body, read_handshake_frame, send_h2_tcp_resp,
-    stream::{H2Body, H2PacketReceiver, H2PacketSender, H2PendingTcpStream},
+    drain_bounded_body, read_tcp_connect_req,
+    stream::{ChannelStream, H2Body, H2UdpReceiver, H2UdpSender},
     H2Config, H2_ALPN, HTTP1_ALPN,
 };
 use crate::{
     auth::{Endpoint, Route, ServerAuth},
     transport::{
-        decoy_response, tls, PacketReceiver, PacketSender, PendingTcpStream, ServerHandler,
-        TransportError, DEFAULT_STREAM_CHANNEL_CAPACITY, GRACEFUL_SHUTDOWN_TIMEOUT,
-        HANDSHAKE_READ_TIMEOUT, MAX_AUTH_REQ_BYTES, MAX_TCP_REQ_BYTES,
+        decoy_response, encode_tcp_resp, tls, PendingTcpStream, ProxyStream, ServerHandler,
+        TransportError, UdpReceiver, UdpSender, DEFAULT_STREAM_CHANNEL_CAPACITY,
+        GRACEFUL_SHUTDOWN_TIMEOUT, HANDSHAKE_READ_TIMEOUT, MAX_AUTH_PADDING_BYTES,
     },
-    wire::{
-        AuthRequest, AuthResponse, TcpConnectReq, TcpConnectStatus, WireError, AUTH_SUCCESS_STATUS,
-    },
+    wire::TcpConnectStatus,
 };
-use bytes::BytesMut;
+use bytes::Bytes;
 use futures_channel::mpsc as futures_mpsc;
-use http::{header::CONTENT_TYPE, Request, Response, Version};
+use http::{header::CONTENT_TYPE, Request, Response, StatusCode, Version};
 use hyper::{body::Incoming, service::service_fn};
 use hyper_util::{
     rt::{TokioExecutor, TokioIo, TokioTimer},
@@ -28,7 +26,7 @@ use std::{
     net::SocketAddr,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, OnceLock,
+        Arc,
     },
     time::Duration,
 };
@@ -48,38 +46,51 @@ impl Drop for ActiveFlagGuard {
     }
 }
 
-struct ConnState {
-    authenticated_user: OnceLock<String>,
-    ip_tunnel_active: Arc<AtomicBool>,
-}
-
-impl ConnState {
-    fn new() -> Self {
-        Self {
-            authenticated_user: OnceLock::new(),
-            ip_tunnel_active: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
-    fn bind_user(&self, user_id: &str) -> bool {
-        self.authenticated_user.get_or_init(|| user_id.to_owned()) == user_id
-    }
-
-    fn is_authenticated_for(&self, user_id: &str) -> bool {
-        self.authenticated_user.get().map(String::as_str) == Some(user_id)
-    }
-}
-
 fn decoy_h2_response() -> Response<H2Body> {
     decoy_response().map(H2Body::full)
 }
 
 fn ok_h2_response(body: H2Body) -> Response<H2Body> {
     Response::builder()
-        .status(AUTH_SUCCESS_STATUS)
+        .status(StatusCode::OK)
         .header(CONTENT_TYPE, "application/octet-stream")
         .body(body)
-        .expect("static 233 response is always valid")
+        .expect("static 200 OK response is always valid")
+}
+
+async fn handle_h2_tcp_stream<H: ServerHandler>(
+    mut req_body: Incoming,
+    mut resp_tx: futures_mpsc::Sender<Bytes>,
+    user_id: String,
+    max_padding: usize,
+    handler: Arc<H>,
+) {
+    let handshake =
+        tokio::time::timeout(HANDSHAKE_READ_TIMEOUT, read_tcp_connect_req(&mut req_body))
+            .await
+            .unwrap_or_else(|_| {
+                Err(TransportError::Http(
+                    "H2 tcp handshake timed out".to_owned(),
+                ))
+            });
+
+    match handshake {
+        Ok((tcp_req, initial_read)) => {
+            let stream = ProxyStream::new_server_h2(
+                ChannelStream::new_server(req_body, resp_tx),
+                initial_read,
+            );
+            let pending = PendingTcpStream::new(stream, max_padding);
+            handler.handle_tcp(user_id, tcp_req, pending).await;
+        }
+        Err(err) => {
+            tracing::debug!("invalid tcp proxy handshake from user {}: {}", user_id, err);
+            if let Ok(encoded) = encode_tcp_resp(TcpConnectStatus::InvalidRequest, max_padding) {
+                let _ = resp_tx.try_send(encoded);
+            }
+            resp_tx.close_channel();
+        }
+    }
 }
 
 /// TLS + HTTP/2 server with HTTP/1.1 decoy fallback for unauthenticated probes.
@@ -211,14 +222,14 @@ impl H2Server {
             _ = conn_shutdown.changed() => return Ok(()),
         };
 
-        let state = Arc::new(ConnState::new());
+        let udp_active = Arc::new(AtomicBool::new(false));
         let service = service_fn(move |req| {
             let auth = auth.clone();
-            let state = state.clone();
+            let udp_active = udp_active.clone();
             let handler = handler.clone();
             async move {
                 Ok::<_, std::convert::Infallible>(
-                    Self::handle_request(req, auth, state, config, handler).await,
+                    Self::handle_request(req, auth, udp_active, config, handler).await,
                 )
             }
         });
@@ -251,7 +262,7 @@ impl H2Server {
     async fn handle_request<H: ServerHandler>(
         req: Request<Incoming>,
         auth: Arc<ServerAuth>,
-        state: Arc<ConnState>,
+        udp_active: Arc<AtomicBool>,
         config: H2Config,
         handler: Arc<H>,
     ) -> Response<H2Body> {
@@ -267,111 +278,50 @@ impl H2Server {
         match endpoint {
             Endpoint::Auth => {
                 let mut body = req.into_body();
-                let Ok(Ok(mut buf)) = tokio::time::timeout(
+                let Ok(Ok(())) = tokio::time::timeout(
                     HANDSHAKE_READ_TIMEOUT,
-                    read_bounded_body(&mut body, MAX_AUTH_REQ_BYTES),
+                    drain_bounded_body(&mut body, MAX_AUTH_PADDING_BYTES),
                 )
                 .await
                 else {
                     return decoy_h2_response();
                 };
 
-                let resp_frame = match AuthRequest::try_decode(&mut buf) {
-                    Ok(Some(_)) if buf.is_empty() => {
-                        if !state.bind_user(&user_id) {
-                            return decoy_h2_response();
-                        }
-                        AuthResponse::ok(tls::random_padding(config.max_handshake_padding))
-                    }
-                    Err(WireError::UnsupportedVersion(_)) => AuthResponse::unsupported_version(
-                        tls::random_padding(config.max_handshake_padding),
-                    ),
-                    _ => return decoy_h2_response(),
-                };
-
-                let mut out = BytesMut::new();
-                if resp_frame.encode(&mut out).is_err() {
-                    return decoy_h2_response();
-                }
-                ok_h2_response(H2Body::full(out.freeze()))
+                ok_h2_response(H2Body::full(tls::random_padding(
+                    config.max_handshake_padding,
+                )))
             }
             Endpoint::TcpProxy => {
-                if !state.is_authenticated_for(&user_id) {
-                    return decoy_h2_response();
-                }
-
-                let (mut resp_tx, resp_rx) = futures_mpsc::channel(DEFAULT_STREAM_CHANNEL_CAPACITY);
-                let mut req_body = req.into_body();
-                let max_padding = config.max_handshake_padding;
-
-                tokio::spawn(async move {
-                    let handshake = tokio::time::timeout(
-                        HANDSHAKE_READ_TIMEOUT,
-                        read_handshake_frame(
-                            &mut req_body,
-                            MAX_TCP_REQ_BYTES,
-                            TcpConnectReq::try_decode,
-                        ),
-                    )
-                    .await
-                    .unwrap_or_else(|_| {
-                        Err(TransportError::Http(
-                            "H2 tcp handshake timed out".to_owned(),
-                        ))
-                    });
-                    match handshake {
-                        Ok((tcp_req, initial_read)) => {
-                            let pending = PendingTcpStream::from_h2(H2PendingTcpStream::new(
-                                req_body,
-                                initial_read,
-                                resp_tx,
-                                max_padding,
-                            ));
-                            handler.handle_tcp(user_id, tcp_req, pending).await;
-                        }
-                        Err(err) => {
-                            tracing::debug!(
-                                "invalid tcp proxy handshake from user {}: {}",
-                                user_id,
-                                err
-                            );
-                            let _ = send_h2_tcp_resp(
-                                &mut resp_tx,
-                                TcpConnectStatus::InvalidRequest,
-                                max_padding,
-                            )
-                            .await;
-                            resp_tx.close_channel();
-                        }
-                    }
-                });
-
+                let (resp_tx, resp_rx) = futures_mpsc::channel(DEFAULT_STREAM_CHANNEL_CAPACITY);
+                tokio::spawn(handle_h2_tcp_stream(
+                    req.into_body(),
+                    resp_tx,
+                    user_id,
+                    config.max_handshake_padding,
+                    handler,
+                ));
                 ok_h2_response(H2Body::stream(resp_rx))
             }
-            Endpoint::IpTunnel => {
-                if !state.is_authenticated_for(&user_id) {
-                    return decoy_h2_response();
-                }
-                if state
-                    .ip_tunnel_active
+            Endpoint::UdpProxy => {
+                if udp_active
                     .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                     .is_err()
                 {
                     return decoy_h2_response();
                 }
-                let active_guard = ActiveFlagGuard(state.ip_tunnel_active.clone());
+                let active_guard = ActiveFlagGuard(udp_active);
 
-                let queue_cap = config.packet_queue_capacity.max(1);
+                let queue_cap = config.udp_queue_capacity.max(1);
                 let (resp_tx, resp_rx) = futures_mpsc::channel(queue_cap - 1);
-                let tx = PacketSender::from_h2(H2PacketSender::new(resp_tx));
-                let rx = PacketReceiver::from_h2(H2PacketReceiver::new(req.into_body()));
-                let fut = handler.handle_ip_tunnel(user_id, tx, rx);
+                let tx = UdpSender::from_h2(H2UdpSender::new(resp_tx));
+                let rx = UdpReceiver::from_h2(H2UdpReceiver::new_server(req.into_body()));
+                let fut = handler.handle_udp(user_id, tx, rx);
                 tokio::spawn(async move {
                     let _guard = active_guard;
                     fut.await;
                 });
 
-                ok_h2_response(H2Body::packets(resp_rx))
+                ok_h2_response(H2Body::udp_messages(resp_rx))
             }
         }
     }

@@ -1,22 +1,17 @@
 use super::{
-    read_quic_handshake_frame,
-    stream::{H3PacketReceiver, H3PacketSender, H3ProxyStream},
+    stream::{H3ProxyStream, H3UdpReceiver, H3UdpSender},
     CloseOnDrop, H3Config, H3_ALPN,
 };
 use crate::{
     auth::{ClientAuth, Endpoint},
     transport::{
-        authority_from_server_name, decode_auth_resp, encode_auth_req, server_name_str, tls,
-        PacketReceiver, PacketSender, ProxyStream, TransportError, MAX_AUTH_RESP_BYTES,
-        MAX_TCP_RESP_BYTES,
+        authority_from_server_name, server_name_str, tls, ProxyStream, TransportError, UdpReceiver,
+        UdpSender, MAX_AUTH_PADDING_BYTES,
     },
-    wire::{
-        QuicStreamType, TargetAddr, TcpConnectReq, TcpConnectResp, TcpConnectStatus,
-        AUTH_SUCCESS_STATUS,
-    },
+    wire::{QuicStreamType, TargetAddr, TcpConnectReq},
 };
-use bytes::{Buf, BufMut, BytesMut};
-use http::{header::CONTENT_TYPE, uri::Uri, Method, Request};
+use bytes::{Buf, BytesMut};
+use http::{header::CONTENT_TYPE, uri::Uri, Method, Request, StatusCode};
 use quinn::crypto::rustls::QuicClientConfig;
 use rustls::{pki_types::ServerName, ClientConfig};
 use std::{
@@ -30,17 +25,17 @@ use std::{
 
 /// Authenticated QUIC + HTTP/3 client session.
 ///
-/// Authenticates once over HTTP/3 `POST /<prefix>/auth`, then unwraps directly onto raw QUIC
-/// bidirectional streams (`open_tcp`) and raw QUIC DATAGRAMs (`open_ip_tunnel`).
+/// Authenticates once over HTTP/3 `POST /<prefix>/v1/auth`, then unwraps directly onto raw QUIC
+/// bidirectional streams (`open_tcp`) and raw QUIC DATAGRAMs (`open_udp`).
 pub struct H3ClientSession {
     _endpoint: quinn::Endpoint,
     conn: quinn::Connection,
     config: H3Config,
-    ip_tunnel_taken: AtomicBool,
+    udp_taken: AtomicBool,
 }
 
 impl H3ClientSession {
-    /// Connects over QUIC, performs HTTP/3 `/auth`, and keeps the session ready for raw QUIC transport.
+    /// Connects over QUIC, performs HTTP/3 `/v1/auth`, and keeps the session ready for raw QUIC transport.
     pub async fn connect(
         addr: SocketAddr,
         server_name: ServerName<'static>,
@@ -68,7 +63,7 @@ impl H3ClientSession {
             .body(())
             .map_err(|e| TransportError::Http(e.to_string()))?;
         auth.apply_headers(req.headers_mut());
-        let auth_payload = encode_auth_req(config.max_handshake_padding)?;
+        let auth_payload = tls::random_padding(config.max_handshake_padding);
 
         let bind_addr = match addr {
             SocketAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
@@ -110,24 +105,24 @@ impl H3ClientSession {
                 .recv_response()
                 .await
                 .map_err(|e| TransportError::Http(e.to_string()))?;
-            if resp.status().as_u16() != AUTH_SUCCESS_STATUS {
+            if resp.status() != StatusCode::OK {
                 return Err(TransportError::AuthFailed);
             }
 
-            let mut body_buf = BytesMut::new();
+            let mut total_len = 0usize;
             while let Some(chunk) = stream
                 .recv_data()
                 .await
                 .map_err(|e| TransportError::Http(e.to_string()))?
             {
-                if body_buf.len().saturating_add(chunk.remaining()) > MAX_AUTH_RESP_BYTES {
+                total_len = total_len.saturating_add(chunk.remaining());
+                if total_len > MAX_AUTH_PADDING_BYTES {
                     return Err(TransportError::Http(
                         "handshake payload exceeds maximum length".to_owned(),
                     ));
                 }
-                body_buf.put(chunk);
             }
-            decode_auth_resp(body_buf)
+            Ok(())
         };
 
         let auth_res = {
@@ -153,22 +148,19 @@ impl H3ClientSession {
             _endpoint: endpoint,
             conn,
             config,
-            ip_tunnel_taken: AtomicBool::new(false),
+            udp_taken: AtomicBool::new(false),
         })
     }
 
-    /// Opens a proxied TCP stream to `(addr, port)` over a raw QUIC bidirectional stream.
+    /// Optimistically opens a proxied TCP stream to `(addr, port)` over a raw QUIC bi-stream.
+    ///
+    /// Writes `TcpConnectReq` immediately and returns the writable stream without waiting for
+    /// [`TcpConnectResp`]; the server's handshake status is validated lazily on the first read.
     pub async fn open_tcp(
         &self,
         addr: TargetAddr,
         port: u16,
     ) -> Result<ProxyStream, TransportError> {
-        let (mut send, mut recv) = self
-            .conn
-            .open_bi()
-            .await
-            .map_err(|e| TransportError::Quic(e.to_string()))?;
-
         let mut req_buf = BytesMut::new();
         QuicStreamType::TcpProxy.encode(&mut req_buf);
         TcpConnectReq::new(
@@ -178,42 +170,35 @@ impl H3ClientSession {
         )
         .encode(&mut req_buf)?;
 
+        let (mut send, recv) = self
+            .conn
+            .open_bi()
+            .await
+            .map_err(|e| TransportError::Quic(e.to_string()))?;
+
         send.write_all(&req_buf)
             .await
             .map_err(|e| TransportError::Quic(e.to_string()))?;
 
-        let (connect_resp, initial_read) =
-            read_quic_handshake_frame(&mut recv, MAX_TCP_RESP_BYTES, TcpConnectResp::try_decode)
-                .await?;
-
-        if connect_resp.status != TcpConnectStatus::Ok {
-            let _ = send.finish();
-            return Err(TransportError::TcpConnectRejected(connect_resp.status));
-        }
-
-        Ok(ProxyStream::from_h3(H3ProxyStream::new(
-            send,
-            recv,
-            initial_read,
-        )))
+        Ok(ProxyStream::new_client_h3(H3ProxyStream::new(send, recv)))
     }
 
-    /// Returns the direct QUIC DATAGRAM packet handles for this session (can only be called once).
-    pub fn open_ip_tunnel(&self) -> Result<(PacketSender, PacketReceiver), TransportError> {
+    /// Returns the direct QUIC DATAGRAM UDP proxy handles for this session (can only be called once).
+    pub fn open_udp(&self) -> Result<(UdpSender, UdpReceiver), TransportError> {
         if self.is_closed() {
             return Err(TransportError::Closed);
         }
         if self
-            .ip_tunnel_taken
+            .udp_taken
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
-            return Err(TransportError::IpTunnelRejected);
+            return Err(TransportError::UdpProxyRejected);
         }
 
         Ok((
-            PacketSender::from_h3(H3PacketSender::new(self.conn.clone())),
-            PacketReceiver::from_h3(H3PacketReceiver::new(self.conn.clone())),
+            UdpSender::from_h3(H3UdpSender::new(self.conn.clone())),
+            UdpReceiver::from_h3(H3UdpReceiver::new(self.conn.clone())),
         ))
     }
 

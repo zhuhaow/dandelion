@@ -6,18 +6,17 @@ mod tests;
 
 pub use client::H2ClientSession;
 pub use server::H2Server;
-pub(crate) use stream::{H2PacketReceiver, H2PacketSender, H2PendingTcpStream, H2ProxyStream};
+pub(crate) use stream::{H2ProxyStream, H2UdpReceiver, H2UdpSender};
 
-use self::stream::{next_frame, send_channel_bytes};
+use self::stream::next_frame;
 use crate::{
     transport::{
-        encode_tcp_resp, TransportError, DEFAULT_HANDSHAKE_MAX_PADDING,
-        DEFAULT_PACKET_QUEUE_CAPACITY,
+        TransportError, DEFAULT_HANDSHAKE_MAX_PADDING, DEFAULT_UDP_QUEUE_CAPACITY,
+        MAX_TCP_REQ_BYTES,
     },
-    wire::{TcpConnectStatus, WireError},
+    wire::TcpConnectReq,
 };
 use bytes::{Bytes, BytesMut};
-use futures_channel::mpsc as futures_mpsc;
 use hyper::body::Incoming;
 use std::time::Duration;
 
@@ -27,7 +26,7 @@ const HTTP1_ALPN: &[u8] = b"http/1.1";
 /// Configuration shared by [`H2ClientSession`] and [`H2Server`].
 #[derive(Debug, Clone, Copy)]
 pub struct H2Config {
-    pub packet_queue_capacity: usize,
+    pub udp_queue_capacity: usize,
     pub keep_alive_interval: Duration,
     pub keep_alive_timeout: Duration,
     pub max_handshake_padding: usize,
@@ -36,7 +35,7 @@ pub struct H2Config {
 impl Default for H2Config {
     fn default() -> Self {
         Self {
-            packet_queue_capacity: DEFAULT_PACKET_QUEUE_CAPACITY,
+            udp_queue_capacity: DEFAULT_UDP_QUEUE_CAPACITY,
             keep_alive_interval: Duration::from_secs(20),
             keep_alive_timeout: Duration::from_secs(10),
             max_handshake_padding: DEFAULT_HANDSHAKE_MAX_PADDING,
@@ -44,48 +43,31 @@ impl Default for H2Config {
     }
 }
 
-async fn send_h2_tcp_resp(
-    send_tx: &mut futures_mpsc::Sender<Bytes>,
-    status: TcpConnectStatus,
-    max_padding: usize,
-) -> Result<(), TransportError> {
-    let encoded = encode_tcp_resp(status, max_padding)?;
-    send_channel_bytes(send_tx, encoded).await
-}
-
-async fn read_bounded_body(
-    body: &mut Incoming,
-    max_bytes: usize,
-) -> Result<BytesMut, TransportError> {
-    let mut buf = BytesMut::new();
+async fn drain_bounded_body(body: &mut Incoming, max_bytes: usize) -> Result<(), TransportError> {
+    let mut total = 0usize;
     while let Some(frame_res) = next_frame(body).await {
         let frame = frame_res.map_err(|e| TransportError::Http(e.to_string()))?;
         if let Ok(data) = frame.into_data() {
-            if buf.len().saturating_add(data.len()) > max_bytes {
+            total = total.saturating_add(data.len());
+            if total > max_bytes {
                 return Err(TransportError::Http(
                     "handshake payload exceeds maximum length".to_owned(),
                 ));
             }
-            buf.extend_from_slice(&data);
         }
     }
-    Ok(buf)
+    Ok(())
 }
 
-async fn read_handshake_frame<T, F>(
+async fn read_tcp_connect_req(
     body: &mut Incoming,
-    max_bytes: usize,
-    mut decode: F,
-) -> Result<(T, Bytes), TransportError>
-where
-    F: FnMut(&mut BytesMut) -> Result<Option<T>, WireError>,
-{
+) -> Result<(TcpConnectReq, Bytes), TransportError> {
     let mut buf = BytesMut::new();
     loop {
-        if let Some(frame) = decode(&mut buf)? {
-            return Ok((frame, buf.freeze()));
+        if let Some(req) = TcpConnectReq::try_decode(&mut buf)? {
+            return Ok((req, buf.freeze()));
         }
-        if buf.len() >= max_bytes {
+        if buf.len() >= MAX_TCP_REQ_BYTES {
             return Err(TransportError::Http(
                 "handshake frame exceeds maximum length".to_owned(),
             ));

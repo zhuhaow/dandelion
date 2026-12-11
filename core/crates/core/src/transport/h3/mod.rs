@@ -6,11 +6,11 @@ mod tests;
 
 pub use client::H3ClientSession;
 pub use server::H3Server;
-pub(crate) use stream::{H3PacketReceiver, H3PacketSender, H3PendingTcpStream, H3ProxyStream};
+pub(crate) use stream::{H3ProxyStream, H3UdpReceiver, H3UdpSender};
 
 use crate::{
-    transport::{encode_tcp_resp, TransportError, DEFAULT_HANDSHAKE_MAX_PADDING},
-    wire::{TcpConnectStatus, WireError},
+    transport::{TransportError, DEFAULT_HANDSHAKE_MAX_PADDING, MAX_TCP_REQ_BYTES},
+    wire::{QuicStreamType, TcpConnectReq},
 };
 use bytes::{Bytes, BytesMut};
 use std::{sync::Arc, time::Duration};
@@ -51,6 +51,7 @@ impl H3Config {
         transport.keep_alive_interval(Some(self.keep_alive_interval));
         transport.datagram_receive_buffer_size(Some(self.datagram_receive_buffer_size));
         transport.datagram_send_buffer_size(self.datagram_send_buffer_size);
+        // `quinn::TransportConfig::default()` enables DPLPMTUD by default so `max_datagram_size()` tracks the path MTU.
         Ok(Arc::new(transport))
     }
 }
@@ -73,33 +74,22 @@ impl Drop for CloseOnDrop {
     }
 }
 
-async fn send_h3_tcp_resp(
-    send: &mut quinn::SendStream,
-    status: TcpConnectStatus,
-    max_padding: usize,
-) -> Result<(), TransportError> {
-    let encoded = encode_tcp_resp(status, max_padding)?;
-    send.write_all(&encoded)
-        .await
-        .map_err(|e| TransportError::Quic(e.to_string()))?;
-    Ok(())
-}
-
-async fn read_quic_handshake_frame<T, F>(
+async fn read_quic_tcp_connect_req(
     recv: &mut quinn::RecvStream,
-    max_bytes: usize,
-    mut decode: F,
-) -> Result<(T, Bytes), TransportError>
-where
-    F: FnMut(&mut BytesMut) -> Result<Option<T>, WireError>,
-{
+) -> Result<(TcpConnectReq, Bytes), TransportError> {
     let mut buf = BytesMut::new();
     let mut tmp = [0u8; 2048];
+    let mut stream_type = None;
     loop {
-        if let Some(frame) = decode(&mut buf)? {
-            return Ok((frame, buf.freeze()));
+        if stream_type.is_none() {
+            stream_type = QuicStreamType::try_decode(&mut buf)?;
         }
-        if buf.len() >= max_bytes {
+        if let Some(QuicStreamType::TcpProxy) = stream_type {
+            if let Some(req) = TcpConnectReq::try_decode(&mut buf)? {
+                return Ok((req, buf.freeze()));
+            }
+        }
+        if buf.len() >= MAX_TCP_REQ_BYTES {
             return Err(TransportError::Quic(
                 "handshake frame exceeds maximum length".to_owned(),
             ));

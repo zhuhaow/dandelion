@@ -1,18 +1,15 @@
-use super::{
-    read_quic_handshake_frame, stream::H3ProxyStream, H3ClientSession, H3Config, H3Server, H3_ALPN,
-};
+use super::{stream::H3ProxyStream, H3ClientSession, H3Config, H3Server, H3_ALPN};
 use crate::{
     auth::{ClientAuth, ServerAuth, UserCredential},
     transport::{
-        test_ipv4_packet,
+        test_udp_message,
         tls::{self, test_certs::test_server_and_client_tls},
-        BoxFuture, PacketReceiver, PacketSender, PendingTcpStream, ProxyStream, ServerHandler,
-        TransportError, DECOY_BODY, MAX_TCP_REQ_BYTES, MAX_TCP_RESP_BYTES,
+        BoxFuture, PendingTcpStream, ProxyStream, ServerHandler, TransportError, UdpReceiver,
+        UdpSendError, UdpSender, DECOY_BODY, MAX_TCP_REQ_BYTES,
     },
     wire::{
-        AuthRequest, AuthResponse, AuthStatus, QuicStreamType, TargetAddr, TcpConnectReq,
-        TcpConnectResp, TcpConnectStatus, AUTH_SUCCESS_STATUS, MIN_IPV4_PACKET_LEN,
-        PROTOCOL_VERSION,
+        QuicStreamType, TargetAddr, TcpConnectReq, TcpConnectStatus, UdpMessage, WireError,
+        MAX_PADDING_LEN, MAX_UDP_PAYLOAD_LEN,
     },
 };
 use bytes::{BufMut, Bytes, BytesMut};
@@ -20,7 +17,8 @@ use http::{Method, Request};
 use quinn::crypto::rustls::QuicClientConfig;
 use rustls::{pki_types::ServerName, ClientConfig};
 use std::{
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    io,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::Arc,
     time::Duration,
 };
@@ -80,15 +78,15 @@ impl ServerHandler for TestHandler {
         })
     }
 
-    fn handle_ip_tunnel(
+    fn handle_udp(
         &self,
         _user_id: String,
-        mut tx: PacketSender,
-        mut rx: PacketReceiver,
+        mut tx: UdpSender,
+        mut rx: UdpReceiver,
     ) -> BoxFuture<'static, ()> {
         Box::pin(async move {
-            while let Some(pkt) = rx.recv().await {
-                if tx.try_send(pkt).is_err() {
+            while let Some(msg) = rx.recv().await {
+                if tx.try_send(msg).is_err() {
                     break;
                 }
             }
@@ -238,11 +236,18 @@ async fn auth_succeeds_for_multiple_users_and_identifies_user_id() {
         .await
         .unwrap();
     s_alice.shutdown().await.unwrap();
+    let mut ack_a = Vec::new();
+    s_alice.read_to_end(&mut ack_a).await.unwrap();
+    assert_eq!(ack_a, b"EOF-ACK");
+
     let mut s_bob = bob
         .open_tcp(TargetAddr::Ipv4(Ipv4Addr::new(1, 1, 1, 1)), 80)
         .await
         .unwrap();
     s_bob.shutdown().await.unwrap();
+    let mut ack_b = Vec::new();
+    s_bob.read_to_end(&mut ack_b).await.unwrap();
+    assert_eq!(ack_b, b"EOF-ACK");
 
     let mut seen = vec![rx.recv().await.unwrap(), rx.recv().await.unwrap()];
     seen.sort_by(|a, b| a.0.cmp(&b.0));
@@ -264,7 +269,7 @@ async fn auth_succeeds_for_multiple_users_and_identifies_user_id() {
 }
 
 #[tokio::test]
-async fn probes_unauthenticated_and_bad_version_h3_requests_handled_properly() {
+async fn probes_and_unauthenticated_h3_requests_return_404_decoy() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let (srv, alice_auth, _) = spawn_test_server(TestHandler::new(tx));
 
@@ -282,36 +287,49 @@ async fn probes_unauthenticated_and_bad_version_h3_requests_handled_properly() {
         Err(TransportError::AuthFailed)
     ));
 
-    // 2. Direct HTTP/3 probes (GET /, unauthenticated /auth, /tcp & /ip over H3) return 404 decoy.
+    // 2. Direct HTTP/3 probes (unauthenticated, wrong endpoints/versions, oversized padding) return 404 decoy.
     let (_ep, conn, mut send_req) = connect_raw_h3(&srv).await;
-    for (method, path, auth) in [
-        (Method::GET, "/", None),
-        (Method::POST, "/secret/auth", None),
-        (Method::POST, "/secret/tcp", Some(&alice_auth)),
-        (Method::POST, "/secret/ip", Some(&alice_auth)),
+    let oversized_padding = Bytes::from(vec![0xaa; MAX_PADDING_LEN as usize + 1]);
+    for (method, path, auth, body) in [
+        (Method::GET, "/", None, Bytes::new()),
+        (Method::POST, "/secret/v1/auth", None, Bytes::new()),
+        (
+            Method::POST,
+            "/secret/v1/tcp",
+            Some(&alice_auth),
+            Bytes::new(),
+        ),
+        (
+            Method::POST,
+            "/secret/v1/udp",
+            Some(&alice_auth),
+            Bytes::new(),
+        ),
+        (
+            Method::POST,
+            "/secret/auth",
+            Some(&alice_auth),
+            Bytes::new(),
+        ),
+        (
+            Method::POST,
+            "/secret/v2/auth",
+            Some(&alice_auth),
+            Bytes::new(),
+        ),
+        (
+            Method::POST,
+            "/secret/v1/auth",
+            Some(&alice_auth),
+            oversized_padding,
+        ),
     ] {
-        let (status, body) = send_raw_h3(&mut send_req, method, path, auth, Bytes::new()).await;
-        assert_eq!(status, 404);
-        assert_eq!(body.as_ref(), DECOY_BODY);
+        let (status, resp_body) = send_raw_h3(&mut send_req, method, path, auth, body).await;
+        assert_eq!(status, 404, "expected 404 decoy for {path}");
+        assert_eq!(resp_body.as_ref(), DECOY_BODY);
     }
 
-    // 3. Unsupported version on /auth returns 233 + UnsupportedVersion and leaves conn unauthenticated.
-    let (status, resp_body) = send_raw_h3(
-        &mut send_req,
-        Method::POST,
-        "/secret/auth",
-        Some(&alice_auth),
-        Bytes::from_static(&[99, 2, 0xaa, 0xbb]),
-    )
-    .await;
-    assert_eq!(status, AUTH_SUCCESS_STATUS);
-    let mut resp_buf = BytesMut::from(resp_body.as_ref());
-    let decoded = AuthResponse::try_decode(&mut resp_buf).unwrap().unwrap();
-    assert!(resp_buf.is_empty());
-    assert_eq!(decoded.version, PROTOCOL_VERSION);
-    assert_eq!(decoded.status, AuthStatus::UnsupportedVersion);
-
-    // Connection remains unauthenticated (phase 1), so probes still return 404 decoy.
+    // Connection remains in phase 1, so probes still return 404 decoy.
     let (status2, body2) = send_raw_h3(&mut send_req, Method::GET, "/", None, Bytes::new()).await;
     assert_eq!(status2, 404);
     assert_eq!(body2.as_ref(), DECOY_BODY);
@@ -319,7 +337,7 @@ async fn probes_unauthenticated_and_bad_version_h3_requests_handled_properly() {
 }
 
 #[tokio::test]
-async fn tcp_proxy_concurrent_echo_rejection_coalesced_and_half_close() {
+async fn tcp_proxy_optimistic_0rtt_rejection_concurrent_echo_coalesced_and_half_close() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let mut handler = TestHandler::new(tx);
     handler.reject_port = Some(9999);
@@ -338,15 +356,43 @@ async fn tcp_proxy_concurrent_echo_rejection_coalesced_and_half_close() {
         .unwrap(),
     );
 
-    let rejected = session
-        .open_tcp(TargetAddr::Ipv4(Ipv4Addr::new(10, 0, 0, 1)), 9999)
+    // Invalid local target fails upfront before opening a QUIC stream.
+    let invalid = session
+        .open_tcp(TargetAddr::Ipv4(Ipv4Addr::new(10, 0, 0, 1)), 0)
         .await;
     assert!(matches!(
-        rejected,
-        Err(TransportError::TcpConnectRejected(
-            TcpConnectStatus::PolicyBlocked
-        ))
+        invalid,
+        Err(TransportError::Wire(WireError::InvalidPort))
     ));
+
+    // Optimistic 0-RTT open_tcp returns immediately; rejection is observed on first read.
+    let mut rejected_stream = session
+        .open_tcp(TargetAddr::Ipv4(Ipv4Addr::new(10, 0, 0, 1)), 9999)
+        .await
+        .unwrap();
+    rejected_stream
+        .write_all(b"optimistic-first-flight")
+        .await
+        .unwrap();
+    let mut tmp = [0u8; 64];
+    let err = rejected_stream.read(&mut tmp).await.unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    let inner = err
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<TransportError>())
+        .expect("inner TransportError");
+    assert!(matches!(
+        inner,
+        TransportError::TcpConnectRejected(TcpConnectStatus::PolicyBlocked)
+    ));
+    assert_eq!(
+        rejected_stream.write(b"late").await.unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+    assert_eq!(
+        rejected_stream.read(&mut tmp).await.unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
 
     // 4 concurrent streams concurrently writing & reading 640KB + half-close sentinel.
     let mut joins = Vec::new();
@@ -380,20 +426,19 @@ async fn tcp_proxy_concurrent_echo_rejection_coalesced_and_half_close() {
     }
 
     // Coalesced [QuicStreamType::TcpProxy][TcpConnectReq][4096B payload] exceeding MAX_TCP_REQ_BYTES.
-    let mut req_buf = BytesMut::new();
-    AuthRequest::new(Bytes::new()).encode(&mut req_buf).unwrap();
     let (_ep, conn, mut send_req) = connect_raw_h3(&srv).await;
-    let (auth_status, _) = send_raw_h3(
+    let (auth_status, auth_resp_body) = send_raw_h3(
         &mut send_req,
         Method::POST,
-        "/secret/auth",
+        "/secret/v1/auth",
         Some(&alice_auth),
-        req_buf.freeze(),
+        Bytes::from_static(b"pad"),
     )
     .await;
-    assert_eq!(auth_status, AUTH_SUCCESS_STATUS);
+    assert_eq!(auth_status, 200);
+    assert!(auth_resp_body.len() <= MAX_PADDING_LEN as usize);
 
-    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    let (mut send, recv) = conn.open_bi().await.unwrap();
     let coalesced_payload = vec![0x3c; 4096];
     let mut wire_buf = BytesMut::new();
     QuicStreamType::TcpProxy.encode(&mut wire_buf);
@@ -410,13 +455,7 @@ async fn tcp_proxy_concurrent_echo_rejection_coalesced_and_half_close() {
     send.write_all(&wire_buf).await.unwrap();
     send.finish().unwrap();
 
-    let (resp_hdr, initial_read) =
-        read_quic_handshake_frame(&mut recv, MAX_TCP_RESP_BYTES, TcpConnectResp::try_decode)
-            .await
-            .unwrap();
-    assert_eq!(resp_hdr.status, TcpConnectStatus::Ok);
-
-    let mut proxy_stream = ProxyStream::from_h3(H3ProxyStream::new(send, recv, initial_read));
+    let mut proxy_stream = ProxyStream::new_client_h3(H3ProxyStream::new(send, recv));
     let mut echoed = Vec::new();
     proxy_stream.read_to_end(&mut echoed).await.unwrap();
     let mut expected = coalesced_payload;
@@ -426,7 +465,7 @@ async fn tcp_proxy_concurrent_echo_rejection_coalesced_and_half_close() {
 }
 
 #[tokio::test]
-async fn ip_tunnel_datagrams_unfragmented_and_fragmented_roundtrip() {
+async fn udp_proxy_datagrams_unfragmented_and_fragmented_roundtrip() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let (srv, alice_auth, _) = spawn_test_server(TestHandler::new(tx));
     let session = H3ClientSession::connect(
@@ -439,26 +478,58 @@ async fn ip_tunnel_datagrams_unfragmented_and_fragmented_roundtrip() {
     .await
     .unwrap();
 
-    let (mut pkt_tx, mut pkt_rx) = session.open_ip_tunnel().unwrap();
+    let (mut udp_tx, mut udp_rx) = session.open_udp().unwrap();
 
-    // Calling open_ip_tunnel twice on the same session is rejected.
+    // Calling open_udp twice on the same session is rejected.
     assert!(matches!(
-        session.open_ip_tunnel(),
-        Err(TransportError::IpTunnelRejected)
+        session.open_udp(),
+        Err(TransportError::UdpProxyRejected)
     ));
 
-    // Include both small unfragmented packets and large 4096-byte packets requiring wire::datagram fragmentation.
-    let packets = [
-        test_ipv4_packet(MIN_IPV4_PACKET_LEN, 0x11),
-        test_ipv4_packet(900, 0x22),
-        test_ipv4_packet(4096, 0x33),
+    // Invalid UdpMessage is rejected without incrementing dropped_count.
+    assert_eq!(
+        udp_tx.try_send(UdpMessage::new(
+            1,
+            TargetAddr::Ipv4(Ipv4Addr::LOCALHOST),
+            0,
+            Bytes::new(),
+        )),
+        Err(UdpSendError::InvalidMessage)
+    );
+    assert_eq!(
+        udp_tx.try_send(test_udp_message(1, MAX_UDP_PAYLOAD_LEN + 1, 0xff)),
+        Err(UdpSendError::InvalidMessage)
+    );
+    assert_eq!(udp_tx.dropped_count(), 0);
+
+    // Include unfragmented IPv4/Domain/IPv6 messages and max-size 4096-byte fragmented messages.
+    let messages = [
+        UdpMessage::new(
+            10,
+            TargetAddr::Ipv4(Ipv4Addr::new(1, 1, 1, 1)),
+            53,
+            Bytes::new(),
+        ),
+        test_udp_message(11, 900, 0x22),
+        UdpMessage::new(
+            12,
+            TargetAddr::Domain("quic.example.org".to_owned()),
+            443,
+            Bytes::from(vec![0x44; 512]),
+        ),
+        UdpMessage::new(
+            13,
+            TargetAddr::Ipv6(Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 1)),
+            3478,
+            Bytes::from(vec![0x55; MAX_UDP_PAYLOAD_LEN]),
+        ),
     ];
-    for pkt in &packets {
-        pkt_tx.try_send(pkt.clone()).unwrap();
+    for msg in &messages {
+        udp_tx.try_send(msg.clone()).unwrap();
     }
 
-    for expected in &packets {
-        let echoed = tokio::time::timeout(Duration::from_secs(2), pkt_rx.recv())
+    for expected in &messages {
+        let echoed = tokio::time::timeout(Duration::from_secs(2), udp_rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -468,4 +539,8 @@ async fn ip_tunnel_datagrams_unfragmented_and_fragmented_roundtrip() {
     assert!(!session.is_closed());
     session.close();
     assert!(session.is_closed());
+    assert_eq!(
+        udp_tx.try_send(test_udp_message(14, 16, 0x66)),
+        Err(UdpSendError::Closed)
+    );
 }
