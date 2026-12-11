@@ -3,6 +3,9 @@ use std::{collections::HashSet, fmt};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 
+/// URL path version segment for the current Dandelion wire protocol.
+pub const PROTOCOL_VERSION_SEGMENT: &str = "v1";
+
 /// Errors returned when constructing [`ClientAuth`] or [`ServerAuth`].
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum AuthError {
@@ -33,7 +36,7 @@ pub enum AuthError {
 pub enum Endpoint {
     Auth,
     TcpProxy,
-    IpTunnel,
+    UdpProxy,
 }
 
 /// Server-side request classification result.
@@ -78,7 +81,7 @@ impl fmt::Debug for UserCredential {
 struct EndpointPaths {
     auth: String,
     tcp: String,
-    ip: String,
+    udp: String,
 }
 
 impl EndpointPaths {
@@ -95,26 +98,25 @@ impl EndpointPaths {
         }
 
         let trimmed = secret_prefix.trim_matches('/');
-        if trimmed.is_empty() {
-            return Ok(Self {
-                auth: "/auth".to_owned(),
-                tcp: "/tcp".to_owned(),
-                ip: "/ip".to_owned(),
-            });
-        }
-
-        for segment in trimmed.split('/') {
-            if segment.is_empty() || segment == "." || segment == ".." {
-                return Err(AuthError::InvalidPrefix(
-                    "prefix must not contain empty or dot path segments",
-                ));
+        if !trimmed.is_empty() {
+            for segment in trimmed.split('/') {
+                if segment.is_empty() || segment == "." || segment == ".." {
+                    return Err(AuthError::InvalidPrefix(
+                        "prefix must not contain empty or dot path segments",
+                    ));
+                }
             }
         }
 
+        let base = if trimmed.is_empty() {
+            format!("/{PROTOCOL_VERSION_SEGMENT}")
+        } else {
+            format!("/{trimmed}/{PROTOCOL_VERSION_SEGMENT}")
+        };
         Ok(Self {
-            auth: format!("/{trimmed}/auth"),
-            tcp: format!("/{trimmed}/tcp"),
-            ip: format!("/{trimmed}/ip"),
+            auth: format!("{base}/auth"),
+            tcp: format!("{base}/tcp"),
+            udp: format!("{base}/udp"),
         })
     }
 
@@ -122,7 +124,7 @@ impl EndpointPaths {
         match endpoint {
             Endpoint::Auth => &self.auth,
             Endpoint::TcpProxy => &self.tcp,
-            Endpoint::IpTunnel => &self.ip,
+            Endpoint::UdpProxy => &self.udp,
         }
     }
 
@@ -131,8 +133,8 @@ impl EndpointPaths {
             Some(Endpoint::Auth)
         } else if path == self.tcp {
             Some(Endpoint::TcpProxy)
-        } else if path == self.ip {
-            Some(Endpoint::IpTunnel)
+        } else if path == self.udp {
+            Some(Endpoint::UdpProxy)
         } else {
             None
         }
@@ -298,24 +300,34 @@ mod tests {
     #[test]
     fn prefix_normalization_builds_exact_paths() {
         let cases = [
-            ("", "/auth", "/tcp", "/ip"),
-            ("/", "/auth", "/tcp", "/ip"),
-            ("///", "/auth", "/tcp", "/ip"),
-            ("sync-1", "/sync-1/auth", "/sync-1/tcp", "/sync-1/ip"),
-            ("/sync-1/", "/sync-1/auth", "/sync-1/tcp", "/sync-1/ip"),
+            ("", "/v1/auth", "/v1/tcp", "/v1/udp"),
+            ("/", "/v1/auth", "/v1/tcp", "/v1/udp"),
+            ("///", "/v1/auth", "/v1/tcp", "/v1/udp"),
+            (
+                "sync-1",
+                "/sync-1/v1/auth",
+                "/sync-1/v1/tcp",
+                "/sync-1/v1/udp",
+            ),
+            (
+                "/sync-1/",
+                "/sync-1/v1/auth",
+                "/sync-1/v1/tcp",
+                "/sync-1/v1/udp",
+            ),
             (
                 "/api/v2/sync/",
-                "/api/v2/sync/auth",
-                "/api/v2/sync/tcp",
-                "/api/v2/sync/ip",
+                "/api/v2/sync/v1/auth",
+                "/api/v2/sync/v1/tcp",
+                "/api/v2/sync/v1/udp",
             ),
         ];
 
-        for (prefix, expected_auth, expected_tcp, expected_ip) in cases {
+        for (prefix, expected_auth, expected_tcp, expected_udp) in cases {
             let client = ClientAuth::new(prefix, "tok").unwrap();
             assert_eq!(client.path(Endpoint::Auth), expected_auth);
             assert_eq!(client.path(Endpoint::TcpProxy), expected_tcp);
-            assert_eq!(client.path(Endpoint::IpTunnel), expected_ip);
+            assert_eq!(client.path(Endpoint::UdpProxy), expected_udp);
         }
     }
 
@@ -349,7 +361,7 @@ mod tests {
         let bob = ClientAuth::new("/api/v2/sync", "tok-bob").unwrap();
 
         for (client, expected_user) in [(&alice, "alice"), (&bob, "bob")] {
-            for endpoint in [Endpoint::Auth, Endpoint::TcpProxy, Endpoint::IpTunnel] {
+            for endpoint in [Endpoint::Auth, Endpoint::TcpProxy, Endpoint::UdpProxy] {
                 let uri: Uri = client.path(endpoint).parse().unwrap();
                 let mut headers = HeaderMap::new();
                 client.apply_headers(&mut headers);
@@ -378,7 +390,7 @@ mod tests {
 
         let mut valid_headers = HeaderMap::new();
         valid_headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer tok-alice"));
-        let auth_uri: Uri = "/secret/auth".parse().unwrap();
+        let auth_uri: Uri = "/secret/v1/auth".parse().unwrap();
 
         assert_eq!(
             server.classify(&Method::GET, &auth_uri, &valid_headers),
@@ -388,38 +400,26 @@ mod tests {
             server.classify(&Method::PUT, &auth_uri, &valid_headers),
             Route::Decoy
         );
-        assert_eq!(
-            server.classify(
-                &Method::POST,
-                &"/secret/other".parse().unwrap(),
-                &valid_headers
-            ),
-            Route::Decoy
-        );
-        assert_eq!(
-            server.classify(
-                &Method::POST,
-                &"/secret/auth/".parse().unwrap(),
-                &valid_headers
-            ),
-            Route::Decoy
-        );
-        assert_eq!(
-            server.classify(
-                &Method::POST,
-                &"/SECRET/auth".parse().unwrap(),
-                &valid_headers
-            ),
-            Route::Decoy
-        );
-        assert_eq!(
-            server.classify(
-                &Method::POST,
-                &"/secret/auth?a=1".parse().unwrap(),
-                &valid_headers
-            ),
-            Route::Decoy
-        );
+        for non_matching_path in [
+            "/secret/other",
+            "/secret/auth",
+            "/secret/v2/auth",
+            "/secret/v2/tcp",
+            "/secret/v1/ip",
+            "/secret/v1/auth/",
+            "/SECRET/v1/auth",
+            "/secret/v1/auth?a=1",
+        ] {
+            assert_eq!(
+                server.classify(
+                    &Method::POST,
+                    &non_matching_path.parse().unwrap(),
+                    &valid_headers
+                ),
+                Route::Decoy,
+                "expected Decoy for {non_matching_path}"
+            );
+        }
         assert_eq!(
             server.classify(&Method::POST, &auth_uri, &HeaderMap::new()),
             Route::Decoy
