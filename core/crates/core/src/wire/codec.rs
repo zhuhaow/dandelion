@@ -1,4 +1,4 @@
-use super::{WireError, MAX_IP_PACKET_LEN, MAX_PADDING_LEN, MIN_IPV4_PACKET_LEN};
+use super::{WireError, MAX_PADDING_LEN};
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 
 pub(crate) fn validate_padding_len(len: usize) -> Result<(), WireError> {
@@ -33,21 +33,6 @@ pub(crate) fn peek_padding(src: &[u8], pos: usize) -> Result<Option<(usize, usiz
 pub(crate) fn consume_with_padding(src: &mut BytesMut, pad_start: usize, pad_len: usize) -> Bytes {
     src.advance(pad_start);
     src.split_to(pad_len).freeze()
-}
-
-pub(crate) fn validate_ipv4_packet(packet: &[u8]) -> Result<(), WireError> {
-    if !(MIN_IPV4_PACKET_LEN..=MAX_IP_PACKET_LEN).contains(&packet.len()) {
-        return Err(WireError::InvalidIpPacketLength {
-            len: packet.len(),
-            min: MIN_IPV4_PACKET_LEN,
-            max: MAX_IP_PACKET_LEN,
-        });
-    }
-    let version = packet[0] >> 4;
-    if version != 4 {
-        return Err(WireError::InvalidIpVersion(version));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -94,41 +79,5 @@ mod tests {
             peek_padding(&wire, 1),
             Err(WireError::PaddingTooLarge { len: 513, max: 512 })
         );
-    }
-
-    #[test]
-    fn validate_ipv4_packet_checks_length_bounds_and_version() {
-        for bad_len in [0usize, 19, 4097] {
-            let mut pkt = vec![0u8; bad_len];
-            if !pkt.is_empty() {
-                pkt[0] = 0x45;
-            }
-            assert_eq!(
-                validate_ipv4_packet(&pkt),
-                Err(WireError::InvalidIpPacketLength {
-                    len: bad_len,
-                    min: MIN_IPV4_PACKET_LEN,
-                    max: MAX_IP_PACKET_LEN,
-                })
-            );
-        }
-
-        for good_len in [20usize, 4096] {
-            let mut pkt = vec![0u8; good_len];
-            pkt[0] = 0x45;
-            assert!(validate_ipv4_packet(&pkt).is_ok());
-        }
-
-        for (first_byte, expected) in [
-            (0x05, Err(WireError::InvalidIpVersion(0))),
-            (0x45, Ok(())),
-            (0x4f, Ok(())),
-            (0x60, Err(WireError::InvalidIpVersion(6))),
-            (0xf5, Err(WireError::InvalidIpVersion(15))),
-        ] {
-            let mut pkt = vec![0u8; 20];
-            pkt[0] = first_byte;
-            assert_eq!(validate_ipv4_packet(&pkt), expected);
-        }
     }
 }

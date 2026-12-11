@@ -1,36 +1,10 @@
+pub use super::addr::TargetAddr;
 use super::{
+    addr::peek_target_addr,
     codec::{consume_with_padding, peek_padding, validate_padding_len, write_padding},
-    WireError, MAX_DOMAIN_LEN,
+    WireError,
 };
 use bytes::{BufMut, Bytes, BytesMut};
-use std::net::{Ipv4Addr, Ipv6Addr};
-
-const ADDR_TYPE_IPV4: u8 = 0x01;
-const ADDR_TYPE_DOMAIN: u8 = 0x02;
-const ADDR_TYPE_IPV6: u8 = 0x03;
-
-/// Target address inside [`TcpConnectReq`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TargetAddr {
-    Ipv4(Ipv4Addr),
-    Domain(String),
-    Ipv6(Ipv6Addr),
-}
-
-fn validate_domain(domain: &str) -> Result<(), WireError> {
-    if domain.is_empty() {
-        return Err(WireError::InvalidDomain("domain must not be empty"));
-    }
-    if domain.len() > MAX_DOMAIN_LEN {
-        return Err(WireError::InvalidDomain("domain exceeds 253 bytes"));
-    }
-    if domain.bytes().any(|b| b <= 0x20 || b == 0x7f) {
-        return Err(WireError::InvalidDomain(
-            "domain contains whitespace or control characters",
-        ));
-    }
-    Ok(())
-}
 
 /// Client request header sent at the start of a TCP proxy stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,32 +29,11 @@ impl TcpConnectReq {
         if self.port == 0 {
             return Err(WireError::InvalidPort);
         }
-        let addr_wire_len = match &self.addr {
-            TargetAddr::Ipv4(_) => 1 + 4,
-            TargetAddr::Domain(domain) => {
-                validate_domain(domain)?;
-                1 + 1 + domain.len()
-            }
-            TargetAddr::Ipv6(_) => 1 + 16,
-        };
+        let addr_wire_len = self.addr.encoded_len()?;
         validate_padding_len(self.padding.len())?;
 
         dst.reserve(addr_wire_len + 4 + self.padding.len());
-        match &self.addr {
-            TargetAddr::Ipv4(ip) => {
-                dst.put_u8(ADDR_TYPE_IPV4);
-                dst.put_slice(&ip.octets());
-            }
-            TargetAddr::Domain(domain) => {
-                dst.put_u8(ADDR_TYPE_DOMAIN);
-                dst.put_u8(domain.len() as u8);
-                dst.put_slice(domain.as_bytes());
-            }
-            TargetAddr::Ipv6(ip) => {
-                dst.put_u8(ADDR_TYPE_IPV6);
-                dst.put_slice(&ip.octets());
-            }
-        }
+        self.addr.write_raw(dst);
         dst.put_u16(self.port);
         write_padding(&self.padding, dst);
         Ok(())
@@ -88,61 +41,8 @@ impl TcpConnectReq {
 
     /// Incrementally decodes a `TcpConnectReq` without mutating `src` on incomplete or invalid input.
     pub fn try_decode(src: &mut BytesMut) -> Result<Option<Self>, WireError> {
-        if src.is_empty() {
+        let Some((addr_ref, pos)) = peek_target_addr(src, 0)? else {
             return Ok(None);
-        }
-
-        let mut pos = 1;
-        enum DecodedAddr<'a> {
-            Ipv4(Ipv4Addr),
-            Domain(&'a str),
-            Ipv6(Ipv6Addr),
-        }
-
-        let decoded_addr = match src[0] {
-            ADDR_TYPE_IPV4 => {
-                if src.len() < pos + 4 {
-                    return Ok(None);
-                }
-                let octets: [u8; 4] = src[pos..pos + 4].try_into().expect("slice length is 4");
-                pos += 4;
-                DecodedAddr::Ipv4(Ipv4Addr::from(octets))
-            }
-            ADDR_TYPE_DOMAIN => {
-                if src.len() < pos + 1 {
-                    return Ok(None);
-                }
-                let domain_len = src[pos] as usize;
-                if domain_len == 0 {
-                    return Err(WireError::InvalidDomain("domain must not be empty"));
-                }
-                if domain_len > MAX_DOMAIN_LEN {
-                    return Err(WireError::InvalidDomain("domain exceeds 253 bytes"));
-                }
-                pos += 1;
-                if src.len() < pos + domain_len {
-                    return Ok(None);
-                }
-                let domain = std::str::from_utf8(&src[pos..pos + domain_len])
-                    .map_err(|_| WireError::InvalidDomain("domain is not valid UTF-8"))?;
-                validate_domain(domain)?;
-                pos += domain_len;
-                DecodedAddr::Domain(domain)
-            }
-            ADDR_TYPE_IPV6 => {
-                if src.len() < pos + 16 {
-                    return Ok(None);
-                }
-                let octets: [u8; 16] = src[pos..pos + 16].try_into().expect("slice length is 16");
-                pos += 16;
-                DecodedAddr::Ipv6(Ipv6Addr::from(octets))
-            }
-            other => {
-                return Err(WireError::InvalidEnumValue {
-                    kind: "TargetAddrType",
-                    value: other,
-                });
-            }
         };
 
         if src.len() < pos + 2 {
@@ -152,17 +52,12 @@ impl TcpConnectReq {
         if port == 0 {
             return Err(WireError::InvalidPort);
         }
-        pos += 2;
 
-        let Some((pad_start, pad_len)) = peek_padding(src, pos)? else {
+        let Some((pad_start, pad_len)) = peek_padding(src, pos + 2)? else {
             return Ok(None);
         };
 
-        let addr = match decoded_addr {
-            DecodedAddr::Ipv4(ip) => TargetAddr::Ipv4(ip),
-            DecodedAddr::Domain(domain) => TargetAddr::Domain(domain.to_owned()),
-            DecodedAddr::Ipv6(ip) => TargetAddr::Ipv6(ip),
-        };
+        let addr = addr_ref.to_owned();
         let padding = consume_with_padding(src, pad_start, pad_len);
         Ok(Some(Self {
             addr,
@@ -247,7 +142,9 @@ impl TcpConnectResp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::addr::{ADDR_TYPE_DOMAIN, ADDR_TYPE_IPV4};
     use crate::wire::MAX_PADDING_LEN;
+    use std::net::{Ipv4Addr, Ipv6Addr};
 
     #[test]
     fn encode_matches_exact_wire_bytes() {

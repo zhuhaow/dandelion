@@ -3,9 +3,6 @@ use thiserror::Error;
 /// Errors produced when encoding, decoding, or reassembling Dandelion wire frames.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum WireError {
-    #[error("unsupported protocol version: {0}")]
-    UnsupportedVersion(u8),
-
     #[error("invalid {kind} value: 0x{value:02x}")]
     InvalidEnumValue { kind: &'static str, value: u8 },
 
@@ -18,16 +15,19 @@ pub enum WireError {
     #[error("port must be non-zero")]
     InvalidPort,
 
-    #[error("IP packet length {len} outside valid range [{min}, {max}]")]
-    InvalidIpPacketLength { len: usize, min: usize, max: usize },
+    #[error("UDP payload length {len} exceeds maximum {max}")]
+    UdpPayloadTooLarge { len: usize, max: usize },
 
-    #[error("invalid IP version: {0}")]
-    InvalidIpVersion(u8),
+    #[error("UDP frame length {len} outside valid range [{min}, {max}]")]
+    InvalidUdpFrameLength { len: usize, min: usize, max: usize },
+
+    #[error("truncated UDP message")]
+    TruncatedUdpMessage,
 
     #[error("datagram size limit {limit} is too small")]
     DatagramLimitTooSmall { limit: usize },
 
-    #[error("IP packet of {len} bytes requires {frags} fragments, exceeding max {max_frags}")]
+    #[error("UDP message of {len} bytes requires {frags} fragments, exceeding max {max_frags}")]
     TooManyFragments {
         len: usize,
         frags: usize,

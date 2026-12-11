@@ -2,5 +2,6 @@
 
 pub mod auth;
 pub mod packet;
-pub mod transport;
+// Temporarily disabled while migrating core modules to pure L4; re-enabled in the transport step.
+// pub mod transport;
 pub mod wire;
