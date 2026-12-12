@@ -10,11 +10,17 @@ bytes = "1.11.1"
 dandelion-core = { path = "../core" }
 futures-util = { version = "0.3.32", default-features = false, features = ["alloc"] }
 hickory-resolver = "0.26.3"
+instant-acme = { version = "0.8", default-features = false, features = ["hyper-rustls", "ring"] }
 lru = "0.19.0"
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+rustls = { version = "0.23.40", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+serde_json = "1.0"
 socket2 = { version = "0.6.4", features = ["all"] }
 thiserror = "2.0.21"
 tokio = { version = "1.52.3", features = ["io-util", "net", "rt", "sync", "time", "macros"] }
 tracing = "0.1.44"
+x509-parser = "0.18"
 
 [dev-dependencies]
-rustls = { version = "0.23.40", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tempfile = "3.27.0"
+tokio-rustls = { version = "0.26.4", default-features = false }

@@ -4,6 +4,7 @@ pub mod handler;
 pub mod policy;
 pub mod resolver;
 pub mod tcp_proxy;
+pub mod tls;
 pub mod udp_proxy;
 
 pub use handler::GatewayHandler;
@@ -12,4 +13,5 @@ pub use policy::{
 };
 pub use resolver::{DnsResolver, HickoryDnsResolver, ResolveError, ResolveFuture};
 pub use tcp_proxy::{dial_target, handle_tcp, TcpProxyConfig};
+pub use tls::{GatewayTls, TlsConfig, TlsError, DEFAULT_ACME_RENEW_BEFORE};
 pub use udp_proxy::{run_udp_proxy, UdpProxyConfig};
