@@ -1,0 +1,27 @@
+# Copy to gateway.toml, restrict access (chmod 600), then run:
+# dandelion-gateway --check
+# dandelion-gateway
+# Relative paths resolve from this file's directory. Restart after edits.
+
+# HTTP/2 over TCP and HTTP/3 over UDP share this address.
+listen = "0.0.0.0:443"
+# path_prefix = "/example"  # Must match the client. Defaults to an empty prefix.
+# log_level = "info"
+
+[users]
+# Supply a unique random token per user. Empty tokens prevent startup.
+alice = ""
+
+[tls]
+# ACME TLS-ALPN-01 requires public TCP port 443 to reach this gateway.
+mode = "acme"
+domains = ["gateway.example.com"]
+# email = "admin@example.com"
+# cache_dir = "./acme"
+# staging = false
+
+# For static certificates, replace the entire [tls] section above with:
+# [tls]
+# mode = "manual"
+# cert = "./fullchain.pem"
+# key = "./privkey.pem"
