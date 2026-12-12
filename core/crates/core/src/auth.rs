@@ -113,8 +113,12 @@ impl EndpointPaths {
         } else {
             format!("/{trimmed}/{PROTOCOL_VERSION_SEGMENT}")
         };
+        // The longest endpoint must fit the same HTTP path parser used by both clients.
+        let auth = format!("{base}/auth");
+        http::uri::PathAndQuery::try_from(auth.as_str())
+            .map_err(|_| AuthError::InvalidPrefix("prefix produces an invalid HTTP path"))?;
         Ok(Self {
-            auth: format!("{base}/auth"),
+            auth,
             tcp: format!("{base}/tcp"),
             udp: format!("{base}/udp"),
         })
@@ -456,6 +460,7 @@ mod tests {
     fn rejects_invalid_configs() {
         for bad_prefix in [
             "/bad prefix",
+            "/<demo>",
             "/tab\there",
             "/bad?q=1",
             "/bad#frag",
