@@ -2,7 +2,7 @@ use super::TransportError;
 use crate::wire::MAX_PADDING_LEN;
 use bytes::Bytes;
 use rustls::{
-    crypto::{ring::default_provider as ring_crypto_provider, CryptoProvider},
+    crypto::CryptoProvider,
     pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
     server::ResolvesServerCert,
     ClientConfig, RootCertStore, ServerConfig,
@@ -15,7 +15,11 @@ pub const ACME_TLS_ALPN: &[u8] = b"acme-tls/1";
 static RING_PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
 
 fn cached_ring_provider() -> &'static Arc<CryptoProvider> {
-    RING_PROVIDER.get_or_init(|| Arc::new(ring_crypto_provider()))
+    #[expect(
+        deprecated,
+        reason = "Keep the ring-only transport build without post-quantum key exchange"
+    )]
+    RING_PROVIDER.get_or_init(|| Arc::new(rustls::crypto::ring::default_provider()))
 }
 
 /// Returns the cached [`CryptoProvider`] backed by `ring`.

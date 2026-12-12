@@ -7,20 +7,20 @@ authors.workspace = true
 
 [dependencies]
 anyhow = "1"
-bytes = "1.11.1"
+bytes = "1.12.2"
 clap = { version = "4.6", features = ["derive"] }
 dandelion-core = { path = "../core" }
-futures-util = { version = "0.3.32", default-features = false, features = ["alloc"] }
-hickory-resolver = "0.26.3"
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
+hickory-resolver = "0.26.4"
 instant-acme = { version = "0.8", default-features = false, features = ["hyper-rustls", "ring"] }
-lru = "0.19.0"
+lru = "0.19.2"
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
-rustls = { version = "0.23.40", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0"
-socket2 = { version = "0.6.4", features = ["all"] }
+socket2 = { version = "0.6.7", features = ["all"] }
 thiserror = "2.0.21"
-tokio = { version = "1.52.3", features = ["io-util", "net", "rt", "sync", "time", "macros", "signal"] }
+tokio = { version = "1.54.2", features = ["io-util", "net", "rt", "sync", "time", "macros", "signal"] }
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
@@ -28,4 +28,4 @@ x509-parser = "0.18"
 
 [dev-dependencies]
 tempfile = "3.27.0"
-tokio-rustls = { version = "0.26.4", default-features = false }
+tokio-rustls = { version = "0.26.6", default-features = false }
