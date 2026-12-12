@@ -49,7 +49,6 @@ impl Default for TcpProxyConfig {
 
 /// Dials a validated outbound TCP target using RFC 8305 Happy Eyeballs and enforces `policy`.
 pub async fn handle_tcp(
-    user_id: String,
     req: TcpConnectReq,
     pending: PendingTcpStream,
     policy: OutboundPolicy,
@@ -60,7 +59,6 @@ pub async fn handle_tcp(
         Ok(stream) => stream,
         Err(status) => {
             tracing::debug!(
-                user = %user_id,
                 addr = ?req.addr,
                 port = req.port,
                 status = ?status,
@@ -77,7 +75,6 @@ pub async fn handle_tcp(
 
     if let Err(err) = relay_bidirectional(&mut client, &mut upstream, config.idle_timeout).await {
         tracing::debug!(
-            user = %user_id,
             addr = ?req.addr,
             port = req.port,
             "TCP relay ended with error: {}",

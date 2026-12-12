@@ -21,6 +21,7 @@ use tokio::{
     task::{AbortHandle, JoinSet},
     time::Instant,
 };
+use tracing::Instrument;
 
 const CLIENT_REPLY_CHANNEL_CAPACITY: usize = 256;
 const MAX_PENDING_DNS_DOMAINS: usize = 64;
@@ -298,7 +299,6 @@ async fn run_nat_reader(
 }
 
 struct IpNatTable {
-    user_id: String,
     policy: OutboundPolicy,
     idle_timeout: Duration,
     reply_tx: NatReplyTx,
@@ -306,15 +306,9 @@ struct IpNatTable {
 }
 
 impl IpNatTable {
-    fn new(
-        user_id: String,
-        policy: OutboundPolicy,
-        config: UdpProxyConfig,
-        reply_tx: NatReplyTx,
-    ) -> Self {
+    fn new(policy: OutboundPolicy, config: UdpProxyConfig, reply_tx: NatReplyTx) -> Self {
         let cap = NonZeroUsize::new(config.max_sessions_per_conn.max(1)).unwrap();
         Self {
-            user_id,
             policy,
             idle_timeout: config.idle_timeout,
             reply_tx,
@@ -323,12 +317,15 @@ impl IpNatTable {
     }
 
     fn insert_session(&mut self, session_id: u32, socket: Arc<DualStackUdpSocket>) -> Option<u32> {
-        let abort = tokio::spawn(run_nat_reader(
-            session_id,
-            socket.clone(),
-            self.policy,
-            self.reply_tx.clone(),
-        ))
+        let abort = tokio::spawn(
+            run_nat_reader(
+                session_id,
+                socket.clone(),
+                self.policy,
+                self.reply_tx.clone(),
+            )
+            .instrument(tracing::Span::current()),
+        )
         .abort_handle();
         let session = NatSession {
             socket,
@@ -366,12 +363,7 @@ impl IpNatTable {
         let socket = match DualStackUdpSocket::bind() {
             Ok(sock) => Arc::new(sock),
             Err(err) => {
-                tracing::debug!(
-                    user = %self.user_id,
-                    session_id,
-                    "failed to bind outbound UDP socket: {}",
-                    err
-                );
+                tracing::debug!(session_id, "failed to bind outbound UDP socket: {}", err);
                 return (None, removed);
             }
         };
@@ -473,7 +465,6 @@ struct DnsResolution {
 }
 
 async fn resolve_domain_ips(
-    user_id: String,
     domain: String,
     policy: OutboundPolicy,
     resolver: Arc<dyn DnsResolver>,
@@ -483,14 +474,14 @@ async fn resolve_domain_ips(
     let ips = match resolved {
         Ok(Ok(ips)) => ips,
         Ok(Err(err)) => {
-            tracing::debug!(user = %user_id, %domain, "UDP DNS lookup failed: {}", err);
+            tracing::debug!(%domain, "UDP DNS lookup failed: {}", err);
             return DnsResolution {
                 domain,
                 allowed_ips: None,
             };
         }
         Err(_) => {
-            tracing::debug!(user = %user_id, %domain, "UDP DNS lookup timed out");
+            tracing::debug!(%domain, "UDP DNS lookup timed out");
             return DnsResolution {
                 domain,
                 allowed_ips: None,
@@ -509,7 +500,6 @@ async fn resolve_domain_ips(
 }
 
 struct UdpDomainProxy {
-    user_id: String,
     policy: OutboundPolicy,
     resolver: Arc<dyn DnsResolver>,
     dns_timeout: Duration,
@@ -521,15 +511,13 @@ struct UdpDomainProxy {
 
 impl UdpDomainProxy {
     fn new(
-        user_id: String,
         policy: OutboundPolicy,
         resolver: Arc<dyn DnsResolver>,
         config: UdpProxyConfig,
         reply_tx: NatReplyTx,
     ) -> Self {
-        let nat = IpNatTable::new(user_id.clone(), policy, config, reply_tx);
+        let nat = IpNatTable::new(policy, config, reply_tx);
         Self {
-            user_id,
             policy,
             resolver,
             dns_timeout: config.dns_timeout,
@@ -622,11 +610,7 @@ impl UdpDomainProxy {
         }
 
         if self.pending_dns.len() >= MAX_PENDING_DNS_DOMAINS {
-            tracing::debug!(
-                user = %self.user_id,
-                %domain,
-                "dropping UDP packet: too many pending DNS lookups"
-            );
+            tracing::debug!(%domain, "dropping UDP packet: too many pending DNS lookups");
             return;
         }
 
@@ -638,13 +622,10 @@ impl UdpDomainProxy {
                 payload: msg.payload,
             }],
         );
-        self.dns_tasks.spawn(resolve_domain_ips(
-            self.user_id.clone(),
-            domain,
-            self.policy,
-            self.resolver.clone(),
-            self.dns_timeout,
-        ));
+        self.dns_tasks.spawn(
+            resolve_domain_ips(domain, self.policy, self.resolver.clone(), self.dns_timeout)
+                .instrument(tracing::Span::current()),
+        );
     }
 
     fn handle_dns_done(&mut self, res: DnsResolution) {
@@ -717,7 +698,6 @@ impl UdpDomainProxy {
 
 /// Runs the per-connection Full-Cone L4 UDP proxy until the client channel closes.
 pub async fn run_udp_proxy(
-    user_id: String,
     mut tx: UdpSender,
     mut rx: UdpReceiver,
     policy: OutboundPolicy,
@@ -725,7 +705,7 @@ pub async fn run_udp_proxy(
     config: UdpProxyConfig,
 ) {
     let (reply_tx, mut reply_rx) = nat_reply_channel(CLIENT_REPLY_CHANNEL_CAPACITY);
-    let mut proxy = UdpDomainProxy::new(user_id, policy, resolver, config, reply_tx);
+    let mut proxy = UdpDomainProxy::new(policy, resolver, config, reply_tx);
     let idle_sleep = tokio::time::sleep(Duration::ZERO);
     tokio::pin!(idle_sleep);
     let mut armed_expiry = None;
@@ -755,7 +735,6 @@ pub async fn run_udp_proxy(
                         Ok(()) | Err(UdpSendError::Full) => {}
                         Err(err @ (UdpSendError::TooLarge | UdpSendError::InvalidMessage)) => {
                             tracing::debug!(
-                                user = %proxy.user_id,
                                 session_id,
                                 port,
                                 "dropped inbound UDP packet: {}",
@@ -833,7 +812,7 @@ mod tests {
             config: UdpProxyConfig,
         ) -> Self {
             let (reply_tx, reply_rx) = nat_reply_channel(CLIENT_REPLY_CHANNEL_CAPACITY);
-            let proxy = UdpDomainProxy::new("alice".to_owned(), policy, resolver, config, reply_tx);
+            let proxy = UdpDomainProxy::new(policy, resolver, config, reply_tx);
             Self { proxy, reply_rx }
         }
 

@@ -9,6 +9,7 @@ use dandelion_core::{
     wire::TcpConnectReq,
 };
 use std::sync::Arc;
+use tracing::Instrument;
 
 /// Pure userspace L4 [`ServerHandler`] bridging Dandelion transport streams to TCP and UDP proxies.
 #[derive(Clone)]
@@ -56,14 +57,17 @@ impl ServerHandler for GatewayHandler {
         req: TcpConnectReq,
         pending: PendingTcpStream,
     ) -> BoxFuture<'static, ()> {
-        Box::pin(tcp_proxy::handle_tcp(
-            user_id,
-            req,
-            pending,
-            self.policy,
-            self.resolver.clone(),
-            self.tcp_config,
-        ))
+        let span = tracing::debug_span!("tcp_proxy", user = %user_id);
+        Box::pin(
+            tcp_proxy::handle_tcp(
+                req,
+                pending,
+                self.policy,
+                self.resolver.clone(),
+                self.tcp_config,
+            )
+            .instrument(span),
+        )
     }
 
     fn handle_udp(
@@ -72,14 +76,11 @@ impl ServerHandler for GatewayHandler {
         tx: UdpSender,
         rx: UdpReceiver,
     ) -> BoxFuture<'static, ()> {
-        Box::pin(udp_proxy::run_udp_proxy(
-            user_id,
-            tx,
-            rx,
-            self.policy,
-            self.resolver.clone(),
-            self.udp_config,
-        ))
+        let span = tracing::debug_span!("udp_proxy", user = %user_id);
+        Box::pin(
+            udp_proxy::run_udp_proxy(tx, rx, self.policy, self.resolver.clone(), self.udp_config)
+                .instrument(span),
+        )
     }
 }
 
