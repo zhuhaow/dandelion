@@ -1,0 +1,15 @@
+//! Pure userspace L4 (TCP + UDP) Dandelion gateway.
+
+pub mod handler;
+pub mod policy;
+pub mod resolver;
+pub mod tcp_proxy;
+pub mod udp_proxy;
+
+pub use handler::GatewayHandler;
+pub use policy::{
+    is_routable_unicast_ip, is_routable_unicast_ipv4, is_routable_unicast_ipv6, OutboundPolicy,
+};
+pub use resolver::{DnsResolver, HickoryDnsResolver, ResolveError, ResolveFuture};
+pub use tcp_proxy::{dial_target, handle_tcp, TcpProxyConfig};
+pub use udp_proxy::{run_udp_proxy, UdpProxyConfig};

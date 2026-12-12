@@ -1,8 +1,6 @@
-#[cfg(target_os = "linux")]
-fn main() {}
+use std::process::ExitCode;
 
-#[cfg(not(target_os = "linux"))]
-fn main() -> std::process::ExitCode {
-    eprintln!("dandelion-gateway is only supported on Linux");
-    std::process::ExitCode::FAILURE
+fn main() -> ExitCode {
+    eprintln!("dandelion-gateway CLI is not implemented yet");
+    ExitCode::FAILURE
 }

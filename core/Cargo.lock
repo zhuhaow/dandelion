@@ -545,7 +545,16 @@ dependencies = [
 name = "dandelion-gateway"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "dandelion-core",
+ "futures-util",
+ "hickory-resolver",
+ "lru",
+ "rustls",
+ "socket2",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
