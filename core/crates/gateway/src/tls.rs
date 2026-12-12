@@ -736,7 +736,11 @@ async fn issue_acme_certificate(acme: &AcmeContext) -> Result<CertMeta, IssueFai
                 ))
             })?;
             let digest = challenge.key_authorization().digest();
-            let challenge_cert = build_tls_alpn01_challenge_cert(&domain, digest.as_ref())?;
+            let (domain, challenge_cert) = tokio::task::spawn_blocking(move || {
+                build_tls_alpn01_challenge_cert(&domain, digest.as_ref()).map(|cert| (domain, cert))
+            })
+            .await
+            .map_err(|e| TlsError::Acme(e.to_string()))??;
             guard.insert(domain, challenge_cert);
             challenge
                 .set_ready()
@@ -758,14 +762,22 @@ async fn issue_acme_certificate(acme: &AcmeContext) -> Result<CertMeta, IssueFai
         .into());
     }
 
-    let mut csr_params = CertificateParams::new(acme.domains.clone())
-        .map_err(|e| TlsError::CertParse(format!("invalid CSR domain params: {e}")))?;
-    csr_params.distinguished_name = DistinguishedName::new();
-    let leaf_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
-        .map_err(|e| TlsError::CertParse(format!("failed to generate leaf private key: {e}")))?;
-    let csr = csr_params
-        .serialize_request(&leaf_key)
-        .map_err(|e| TlsError::CertParse(format!("failed to build CSR: {e}")))?;
+    let domains = acme.domains.clone();
+    let (csr, key_pem) = tokio::task::spawn_blocking(move || {
+        let mut csr_params = CertificateParams::new(domains)
+            .map_err(|e| TlsError::CertParse(format!("invalid CSR domain params: {e}")))?;
+        csr_params.distinguished_name = DistinguishedName::new();
+        let leaf_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(|e| {
+            TlsError::CertParse(format!("failed to generate leaf private key: {e}"))
+        })?;
+        let csr = csr_params
+            .serialize_request(&leaf_key)
+            .map_err(|e| TlsError::CertParse(format!("failed to build CSR: {e}")))?;
+
+        Ok::<_, TlsError>((csr, leaf_key.serialize_pem()))
+    })
+    .await
+    .map_err(|e| TlsError::Acme(e.to_string()))??;
 
     order
         .finalize_csr(csr.der())
@@ -775,7 +787,6 @@ async fn issue_acme_certificate(acme: &AcmeContext) -> Result<CertMeta, IssueFai
         .poll_certificate(&retry_policy)
         .await
         .map_err(IssueFailure::from_acme)?;
-    let key_pem = leaf_key.serialize_pem();
 
     let meta = validate_publish_and_activate_acme_cert(
         &cert_pem,
