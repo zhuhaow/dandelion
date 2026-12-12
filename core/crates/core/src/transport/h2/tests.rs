@@ -668,3 +668,109 @@ async fn udp_sender_validates_tail_drops_and_counts_when_full() {
         Err(UdpSendError::Closed)
     );
 }
+
+#[tokio::test]
+async fn acme_tls_alpn_terminates_cleanly_while_h2_traffic_works() {
+    use crate::transport::tls::{
+        self, build_client_config_with_roots, build_server_config_with_resolver, ring_provider,
+        test_certs::{TEST_CA_CERT_PEM, TEST_CERT_PEM, TEST_KEY_PEM},
+    };
+    use rustls::{
+        pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
+        server::{ClientHello, ResolvesServerCert},
+        sign::CertifiedKey,
+        RootCertStore,
+    };
+
+    #[derive(Debug)]
+    struct StaticResolver(Arc<CertifiedKey>);
+
+    impl ResolvesServerCert for StaticResolver {
+        fn resolve(&self, _client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+            Some(self.0.clone())
+        }
+    }
+
+    let certs: Vec<_> = CertificateDer::pem_slice_iter(TEST_CERT_PEM)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let key = PrivateKeyDer::from_pem_slice(TEST_KEY_PEM).unwrap();
+    let ck = Arc::new(CertifiedKey::from_der(certs, key, &ring_provider()).unwrap());
+
+    let server_tls = Arc::new(
+        build_server_config_with_resolver(
+            Arc::new(StaticResolver(ck)),
+            vec![
+                H2_ALPN.to_vec(),
+                HTTP1_ALPN.to_vec(),
+                tls::ACME_TLS_ALPN.to_vec(),
+            ],
+        )
+        .unwrap(),
+    );
+
+    let mut roots = RootCertStore::empty();
+    for cert in CertificateDer::pem_slice_iter(TEST_CA_CERT_PEM) {
+        roots.add(cert.unwrap()).unwrap();
+    }
+    let acme_client_tls = Arc::new(
+        build_client_config_with_roots(roots.clone(), vec![tls::ACME_TLS_ALPN.to_vec()]).unwrap(),
+    );
+    let h2_client_tls =
+        Arc::new(build_client_config_with_roots(roots, vec![H2_ALPN.to_vec()]).unwrap());
+
+    let auth = ServerAuth::new("/secret", [UserCredential::new("alice", "tok-alice")]).unwrap();
+    let server = H2Server::bind(
+        ([127, 0, 0, 1], 0).into(),
+        server_tls,
+        auth,
+        H2Config::default(),
+    )
+    .await
+    .unwrap();
+    let addr = server.local_addr().unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    tokio::spawn(async move {
+        let _ = server
+            .serve_with_shutdown(Arc::new(TestHandler::new(tx)), async move {
+                let _ = shutdown_rx.await;
+            })
+            .await;
+    });
+
+    // 1. ACME `acme-tls/1` validation connection completes TLS handshake and shuts down cleanly.
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let mut tls = TlsConnector::from(acme_client_tls)
+        .connect(localhost_name(), tcp)
+        .await
+        .unwrap();
+    assert_eq!(tls.get_ref().1.alpn_protocol(), Some(tls::ACME_TLS_ALPN));
+    let mut buf = Vec::new();
+    let read_res = tokio::time::timeout(Duration::from_secs(2), tls.read_to_end(&mut buf))
+        .await
+        .expect("timed out waiting for acme-tls/1 close")
+        .unwrap();
+    assert_eq!(read_res, 0);
+
+    // 2. Normal H2 proxy traffic continues working on the same listener.
+    let alice = H2ClientSession::connect(
+        addr,
+        localhost_name(),
+        h2_client_tls,
+        ClientAuth::new("/secret", "tok-alice").unwrap(),
+        H2Config::default(),
+    )
+    .await
+    .unwrap();
+    let mut stream = alice
+        .open_tcp(TargetAddr::Domain("example.com".to_owned()), 443)
+        .await
+        .unwrap();
+    stream.shutdown().await.unwrap();
+    let mut out = Vec::new();
+    stream.read_to_end(&mut out).await.unwrap();
+    assert_eq!(out, b"EOF-ACK");
+
+    let _ = shutdown_tx.send(());
+}

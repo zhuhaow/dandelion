@@ -4,9 +4,13 @@ use bytes::Bytes;
 use rustls::{
     crypto::{ring::default_provider as ring_crypto_provider, CryptoProvider},
     pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
+    server::ResolvesServerCert,
     ClientConfig, RootCertStore, ServerConfig,
 };
 use std::sync::{Arc, OnceLock};
+
+/// ALPN protocol identifier used by ACME TLS-ALPN-01 validation handshakes (RFC 8737).
+pub const ACME_TLS_ALPN: &[u8] = b"acme-tls/1";
 
 static RING_PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
 
@@ -91,6 +95,20 @@ pub fn build_server_config_from_pem(
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| TransportError::Tls(e.to_string()))?;
+    config.alpn_protocols = alpn;
+    Ok(config)
+}
+
+/// Builds a TLS [`ServerConfig`] backed by a dynamic certificate `resolver` using `ring`.
+pub fn build_server_config_with_resolver(
+    resolver: Arc<dyn ResolvesServerCert>,
+    alpn: Vec<Vec<u8>>,
+) -> Result<ServerConfig, TransportError> {
+    let mut config = ServerConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| TransportError::Tls(e.to_string()))?
+        .with_no_client_auth()
+        .with_cert_resolver(resolver);
     config.alpn_protocols = alpn;
     Ok(config)
 }

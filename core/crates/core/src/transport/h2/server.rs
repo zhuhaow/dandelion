@@ -31,6 +31,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
+    io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
     sync::{mpsc as tokio_mpsc, watch},
 };
@@ -215,12 +216,20 @@ impl H2Server {
     ) -> Result<(), TransportError> {
         let _ = tcp.set_nodelay(true);
 
-        let tls_stream = tokio::select! {
+        let mut tls_stream = tokio::select! {
             res = tokio::time::timeout(HANDSHAKE_READ_TIMEOUT, tls_acceptor.accept(tcp)) => {
                 res.map_err(|_| TransportError::Tls("TLS handshake timed out".to_owned()))??
             }
             _ = conn_shutdown.changed() => return Ok(()),
         };
+
+        if tls_stream.get_ref().1.alpn_protocol() == Some(tls::ACME_TLS_ALPN) {
+            tokio::select! {
+                _ = tokio::time::timeout(HANDSHAKE_READ_TIMEOUT, tls_stream.shutdown()) => {}
+                _ = conn_shutdown.changed() => {}
+            }
+            return Ok(());
+        }
 
         let udp_active = Arc::new(AtomicBool::new(false));
         let service = service_fn(move |req| {
