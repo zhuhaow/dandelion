@@ -133,6 +133,62 @@ struct AcmeContext {
     active_meta: Option<CertMeta>,
 }
 
+impl TlsConfig {
+    /// Check local inputs without creating ACME state or contacting the CA.
+    pub fn check(&self) -> Result<(), TlsError> {
+        match self {
+            Self::Manual { .. } => GatewayTls::new(self.clone()).map(drop),
+            Self::Acme {
+                domains,
+                email,
+                cache_dir,
+                staging,
+            } => {
+                normalize_acme_domains(domains)?;
+                checked_acme_dir(cache_dir, *staging, email.as_deref()).map(drop)
+            }
+        }
+    }
+}
+
+fn checked_acme_dir(cache: &Path, staging: bool, email: Option<&str>) -> Result<PathBuf, TlsError> {
+    if let Some(email) = email {
+        let address = email.strip_prefix("mailto:").unwrap_or(email);
+        if address.chars().any(|c| c.is_whitespace() || c.is_control())
+            || !address.split_once('@').is_some_and(|(local, host)| {
+                !local.is_empty()
+                    && !local.contains(':')
+                    && is_valid_ascii_dns_name(&host.to_ascii_lowercase())
+            })
+        {
+            return Err(TlsError::InvalidConfig("invalid ACME contact email".into()));
+        }
+    }
+    if cache.as_os_str().is_empty() {
+        return Err(TlsError::InvalidConfig("empty ACME cache path".into()));
+    }
+    let dir = cache.join(if staging { "staging" } else { "prod" });
+    for path in dir.ancestors() {
+        match fs::metadata(path) {
+            Ok(meta) if meta.is_dir() => break,
+            Ok(_) => {
+                return Err(TlsError::InvalidConfig(format!(
+                    "{} is not a directory",
+                    path.display()
+                )))
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(source) => {
+                return Err(TlsError::Io {
+                    path: path.to_owned(),
+                    source,
+                })
+            }
+        }
+    }
+    Ok(dir)
+}
+
 impl GatewayTls {
     /// Initializes gateway TLS from `config`, failing fast on invalid settings or unreadable
     /// manual PEM files. Cached valid ACME certificates are preloaded immediately when available.
@@ -163,8 +219,7 @@ impl GatewayTls {
                 staging,
             } => {
                 let domains = normalize_acme_domains(&domains)?;
-                let email = email.map(|e| e.trim().to_owned()).filter(|e| !e.is_empty());
-                let env_cache_dir = cache_dir.join(if staging { "staging" } else { "prod" });
+                let env_cache_dir = checked_acme_dir(&cache_dir, staging, email.as_deref())?;
                 ensure_dir_secure(&env_cache_dir)?;
 
                 let resolver = Arc::new(DynamicCertResolver::default());
