@@ -56,21 +56,23 @@ impl H3Config {
     }
 }
 
-struct CloseOnDrop(quinn::Connection, &'static [u8]);
+struct CloseOnDrop(Option<quinn::Connection>, &'static [u8]);
 
 impl CloseOnDrop {
     fn new(conn: quinn::Connection, reason: &'static [u8]) -> Self {
-        Self(conn, reason)
+        Self(Some(conn), reason)
     }
 
-    fn disarm(self) {
-        std::mem::forget(self);
+    fn disarm(mut self) {
+        self.0.take();
     }
 }
 
 impl Drop for CloseOnDrop {
     fn drop(&mut self) {
-        self.0.close(0u32.into(), self.1);
+        if let Some(conn) = &self.0 {
+            conn.close(0u32.into(), self.1);
+        }
     }
 }
 
