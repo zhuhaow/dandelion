@@ -206,3 +206,6 @@ impl IpStack {
         self.tcp.activity.notified().await;
     }
 }
+
+#[cfg(test)]
+mod tests;
