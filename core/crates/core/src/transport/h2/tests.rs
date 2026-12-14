@@ -275,7 +275,7 @@ async fn probes_and_unauthenticated_requests_return_404_decoy() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let (srv, alice_auth, _) = spawn_test_server(TestHandler::new(tx)).await;
 
-    // 1. Wrong token fails lazily with 404 decoy on first TCP read / UDP recv.
+    // 1. Wrong token fails on first TCP read or during UDP open.
     let wrong_auth = ClientAuth::new("/secret", "wrong-tok").unwrap();
     let bad_sess = H2ClientSession::connect(
         srv.addr,
@@ -299,8 +299,10 @@ async fn probes_and_unauthenticated_requests_return_404_decoy() {
         .expect("inner TransportError");
     assert!(matches!(inner, TransportError::UnexpectedStatus(404)));
 
-    let (_bad_udp_tx, mut bad_udp_rx) = bad_sess.open_udp().await.unwrap();
-    assert!(bad_udp_rx.recv().await.is_none());
+    assert!(matches!(
+        bad_sess.open_udp().await,
+        Err(TransportError::UdpProxyRejected)
+    ));
 
     // 2. Direct HTTP/2 probes (unauthenticated, unversioned, wrong version, oversized /v1/auth).
     let mut h2_sender = connect_raw_h2(&srv).await;
@@ -539,11 +541,10 @@ async fn udp_proxy_bidirectional_messages_and_duplicate_rejected() {
     }
 
     // Opening a second concurrent /v1/udp stream on the same H2 connection is rejected (404 decoy).
-    let (_dup_tx, mut dup_rx) = session.open_udp().await.unwrap();
-    assert!(tokio::time::timeout(Duration::from_secs(2), dup_rx.recv())
-        .await
-        .unwrap()
-        .is_none());
+    assert!(matches!(
+        session.open_udp().await,
+        Err(TransportError::UdpProxyRejected)
+    ));
 
     assert!(!session.is_closed());
     session.close();
@@ -576,7 +577,14 @@ async fn udp_proxy_releases_active_slot_when_handler_exits_idle() {
 
     let (mut udp_tx2, mut udp_rx2) = tokio::time::timeout(Duration::from_millis(500), async {
         loop {
-            let (mut tx2, mut rx2) = session.open_udp().await.unwrap();
+            let (mut tx2, mut rx2) = match session.open_udp().await {
+                Ok(handles) => handles,
+                Err(TransportError::UdpProxyRejected) => {
+                    tokio::task::yield_now().await;
+                    continue;
+                }
+                Err(err) => panic!("{err}"),
+            };
             let probe = test_udp_message(7, 16, 0x77);
             tx2.try_send(probe.clone()).unwrap();
             if let Some(echoed) = rx2.recv().await {

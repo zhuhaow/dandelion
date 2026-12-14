@@ -379,17 +379,7 @@ pub(crate) struct H2UdpReceiver {
 }
 
 impl H2UdpReceiver {
-    pub(crate) fn new_client<F>(resp_fut: F) -> Self
-    where
-        F: Future<Output = Result<Response<Incoming>, TransportError>> + Send + 'static,
-    {
-        Self {
-            body: LazyH2Body::pending(resp_fut),
-            buf: BytesMut::with_capacity(UDP_RECV_BUF_INIT),
-        }
-    }
-
-    pub(crate) fn new_server(body: Incoming) -> Self {
+    pub(crate) fn new(body: Incoming) -> Self {
         Self {
             body: LazyH2Body::body(body),
             buf: BytesMut::with_capacity(UDP_RECV_BUF_INIT),

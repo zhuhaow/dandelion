@@ -323,7 +323,7 @@ impl H2Server {
                 let queue_cap = config.udp_queue_capacity.max(1);
                 let (resp_tx, resp_rx) = futures_mpsc::channel(queue_cap - 1);
                 let tx = UdpSender::from_h2(H2UdpSender::new(resp_tx));
-                let rx = UdpReceiver::from_h2(H2UdpReceiver::new_server(req.into_body()));
+                let rx = UdpReceiver::from_h2(H2UdpReceiver::new(req.into_body()));
                 let fut = handler.handle_udp(user_id, tx, rx);
                 tokio::spawn(async move {
                     let _guard = active_guard;

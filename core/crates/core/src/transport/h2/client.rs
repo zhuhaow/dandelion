@@ -15,7 +15,7 @@ use futures_channel::mpsc as futures_mpsc;
 use http::{
     header::CONTENT_TYPE,
     uri::{Authority, Uri},
-    Method, Request, Response,
+    Method, Request, Response, StatusCode,
 };
 use hyper::body::Incoming;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
@@ -156,23 +156,27 @@ impl H2ClientSession {
         )))
     }
 
-    /// Optimistically opens the L4 UDP proxy stream associated with this HTTP/2 session.
+    /// Wait for the gateway to accept the shared UDP stream before exposing either half.
     pub async fn open_udp(&self) -> Result<(UdpSender, UdpReceiver), TransportError> {
         let queue_cap = self.config.udp_queue_capacity.max(1);
         let (req_tx, req_rx) = futures_mpsc::channel(queue_cap - 1);
         let mut sender = self.sender.clone();
-        let resp_fut = start_h2_request(
+        let response = start_h2_request(
             &mut sender,
             &self.authority,
             &self.auth,
             Endpoint::UdpProxy,
             H2Body::udp_messages(req_rx),
         )
+        .await?
         .await?;
+        if response.status() != StatusCode::OK {
+            return Err(TransportError::UdpProxyRejected);
+        }
 
         Ok((
             UdpSender::from_h2(H2UdpSender::new(req_tx)),
-            UdpReceiver::from_h2(H2UdpReceiver::new_client(resp_fut)),
+            UdpReceiver::from_h2(H2UdpReceiver::new(response.into_body())),
         ))
     }
 
