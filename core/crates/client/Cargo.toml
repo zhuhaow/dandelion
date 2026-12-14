@@ -7,3 +7,9 @@ authors.workspace = true
 
 [dependencies]
 dandelion-core = { path = "../core" }
+getrandom = "0.4"
+smoltcp = { version = "0.14", default-features = false, features = ["std", "async", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp", "auto-icmp-echo-reply"] }
+tokio = { version = "1.54.2", features = ["io-util", "sync", "time", "rt", "macros"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.2", features = ["test-util"] }
