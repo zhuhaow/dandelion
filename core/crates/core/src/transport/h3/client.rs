@@ -74,7 +74,20 @@ impl H3ClientSession {
             .connect_with(quinn_cfg, addr, &sni)
             .map_err(|e| TransportError::Quic(e.to_string()))?
             .await
-            .map_err(|e| TransportError::Quic(e.to_string()))?;
+            .map_err(|e| match &e {
+                // QUIC CRYPTO_ERROR carries the TLS alert in its low byte.
+                quinn::ConnectionError::TransportError(err)
+                    if (0x100..0x200).contains(&u64::from(err.code)) =>
+                {
+                    TransportError::Tls(e.to_string())
+                }
+                quinn::ConnectionError::ConnectionClosed(close)
+                    if (0x100..0x200).contains(&u64::from(close.error_code)) =>
+                {
+                    TransportError::Tls(e.to_string())
+                }
+                _ => TransportError::Quic(e.to_string()),
+            })?;
 
         let close_guard = CloseOnDrop::new(conn.clone(), b"auth failed");
 
@@ -187,6 +200,9 @@ impl H3ClientSession {
     pub fn open_udp(&self) -> Result<(UdpSender, UdpReceiver), TransportError> {
         if self.is_closed() {
             return Err(TransportError::Closed);
+        }
+        if self.conn.max_datagram_size().is_none() {
+            return Err(TransportError::UdpProxyRejected);
         }
         if self
             .udp_taken
