@@ -116,3 +116,6 @@ impl GatewayClient {
         Ok(GatewayUdp::new(self, session, channel))
     }
 }
+
+#[cfg(test)]
+mod tests;

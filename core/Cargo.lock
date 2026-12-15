@@ -577,6 +577,7 @@ dependencies = [
  "dandelion-core",
  "getrandom 0.4.4",
  "lru",
+ "rcgen",
  "rustls",
  "smoltcp",
  "thiserror 2.0.21",

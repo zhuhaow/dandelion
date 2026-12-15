@@ -16,4 +16,5 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["io-util", "sync", "time", "rt", "macros"] }
 
 [dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 tokio = { version = "1.54.2", features = ["test-util"] }
