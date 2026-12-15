@@ -573,9 +573,13 @@ dependencies = [
 name = "dandelion-client"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "dandelion-core",
  "getrandom 0.4.4",
+ "lru",
+ "rustls",
  "smoltcp",
+ "thiserror 2.0.21",
  "tokio",
 ]
 
