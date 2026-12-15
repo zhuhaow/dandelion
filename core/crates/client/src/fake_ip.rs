@@ -2,7 +2,7 @@
 //! gateway reconnects. DNS TTLs never expire mappings. When full, CLOCK can
 //! reuse an address, so an old cached IP may resolve to a different domain.
 
-use indexmap::IndexSet;
+use indexmap::IndexMap;
 use ipnet::{Ipv4Net, Ipv6Net};
 use std::{
     io,
@@ -36,14 +36,15 @@ impl Default for FakeIpConfig {
 
 /// Independent IPv4 and IPv6 mappings keyed by the exact input string.
 /// The DNS layer is responsible for validating and normalizing domain names.
-pub struct FakeIpStore {
+/// Allocating an existing name keeps its address and updates its associated value.
+pub struct FakeIpStore<T> {
     ipv4_network: Ipv4Net,
     ipv6_network: Ipv6Net,
-    ipv4: DomainPool,
-    ipv6: DomainPool,
+    ipv4: DomainPool<T>,
+    ipv6: DomainPool<T>,
 }
 
-impl FakeIpStore {
+impl<T> FakeIpStore<T> {
     pub fn new(config: FakeIpConfig) -> io::Result<Self> {
         let ipv4 = config.ipv4.trunc();
         let ipv6 = match config.ipv6 {
@@ -100,18 +101,18 @@ impl FakeIpStore {
         )
     }
 
-    pub fn allocate_ipv4(&mut self, domain: &str) -> Ipv4Addr {
-        let index = self.ipv4.allocate(domain);
+    pub fn allocate_ipv4(&mut self, domain: &str, value: T) -> Ipv4Addr {
+        let index = self.ipv4.allocate(domain, value);
         self.addresses_at(FIRST_OFFSET + index).0
     }
 
-    pub fn allocate_ipv6(&mut self, domain: &str) -> Ipv6Addr {
-        let index = self.ipv6.allocate(domain);
+    pub fn allocate_ipv6(&mut self, domain: &str, value: T) -> Ipv6Addr {
+        let index = self.ipv6.allocate(domain, value);
         self.addresses_at(FIRST_OFFSET + index).1
     }
 
-    /// A successful reverse lookup also gives the mapping a second chance.
-    pub fn lookup_domain(&mut self, ip: IpAddr) -> Option<&str> {
+    /// Both allocation and reverse lookup give the mapping a second chance.
+    pub fn lookup(&mut self, ip: IpAddr) -> Option<(&str, &T)> {
         let (pool, offset) = match ip {
             IpAddr::V4(addr) => (
                 &mut self.ipv4,
@@ -124,38 +125,40 @@ impl FakeIpStore {
             ),
         };
         let index = offset.checked_sub(FIRST_OFFSET)?;
-        let domain = pool.domains.get_index(index)?;
+        let (domain, value) = pool.domains.get_index(index)?;
         pool.accessed[index] = true;
-        Some(domain)
+        Some((domain, value))
     }
 }
 
-struct DomainPool {
-    domains: IndexSet<Box<str>>,
+struct DomainPool<T> {
+    domains: IndexMap<Box<str>, T>,
     accessed: Box<[bool]>,
     cursor: usize,
 }
 
-impl DomainPool {
+impl<T> DomainPool<T> {
     fn new(capacity: usize) -> Self {
         Self {
-            domains: IndexSet::with_capacity(capacity),
+            domains: IndexMap::with_capacity(capacity),
             accessed: vec![false; capacity].into_boxed_slice(),
             cursor: 0,
         }
     }
 
-    fn allocate(&mut self, name: &str) -> usize {
-        let index = if let Some(index) = self.domains.get_index_of(name) {
+    fn allocate(&mut self, name: &str, value: T) -> usize {
+        let index = if let Some((index, _, current)) = self.domains.get_full_mut(name) {
+            *current = value;
             index
         } else if self.domains.len() < self.accessed.len() {
-            self.domains.insert_full(name.into()).0
+            self.domains.insert_full(name.into(), value).0
         } else {
             let index = self.reclaim();
             // Replacing in place keeps every other fake IP stable.
             self.domains
                 .replace_index(index, name.into())
                 .expect("new domain");
+            self.domains[index] = value;
             index
         };
         self.accessed[index] = true;
