@@ -577,6 +577,7 @@ dependencies = [
  "dandelion-core",
  "getrandom 0.4.4",
  "hickory-proto",
+ "hickory-resolver",
  "indexmap",
  "ipnet",
  "lru",

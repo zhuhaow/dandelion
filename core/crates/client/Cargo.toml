@@ -10,6 +10,7 @@ bytes = "1.12.2"
 dandelion-core = { path = "../core" }
 getrandom = "0.4"
 hickory-proto = "0.26.4"
+hickory-resolver = "0.26.4"
 indexmap = "2.15.0"
 ipnet = "2.12.3"
 lru = "0.19.2"
@@ -20,4 +21,4 @@ tokio = { version = "1.54.2", features = ["io-util", "sync", "time", "rt", "macr
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
-tokio = { version = "1.54.2", features = ["test-util"] }
+tokio = { version = "1.54.2", features = ["net", "test-util"] }
