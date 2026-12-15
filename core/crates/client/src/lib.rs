@@ -6,4 +6,6 @@ pub mod dns;
 pub mod fake_ip;
 pub mod gateway;
 pub mod ip_stack;
+pub mod outbound;
 pub mod resolver;
+pub mod routing;
