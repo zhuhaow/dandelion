@@ -9,6 +9,7 @@ authors.workspace = true
 bytes = "1.12.2"
 dandelion-core = { path = "../core" }
 getrandom = "0.4"
+hickory-proto = "0.26.4"
 indexmap = "2.15.0"
 ipnet = "2.12.3"
 lru = "0.19.2"
