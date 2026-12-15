@@ -1,0 +1,223 @@
+use super::*;
+
+fn store(capacity: usize) -> FakeIpStore {
+    FakeIpStore::new(FakeIpConfig {
+        capacity,
+        ..Default::default()
+    })
+    .unwrap()
+}
+
+#[test]
+fn fixed_offsets_and_independent_families() {
+    let mut store = store(2);
+    let (v4, v6) = store.networks();
+    assert_eq!(v4.to_string(), "198.18.0.0/15");
+    assert_eq!(v6.prefix_len(), 64);
+    assert_eq!(v6.addr().octets()[0], 0xfd);
+    assert_eq!(v6.addr().segments()[3], 0, "ULA subnet ID");
+    let a = store.allocate_ipv4("a.example");
+    assert_eq!(a, Ipv4Addr::new(198, 18, 0, 4));
+    assert_eq!(store.allocate_ipv4("a.example"), a);
+    let b = store.allocate_ipv6("b.example");
+    assert_eq!(u128::from(b), u128::from(v6.addr()) + 4);
+    let a6 = store.allocate_ipv6("a.example");
+    assert_eq!(u128::from(a6), u128::from(b) + 1);
+    store.allocate_ipv6("c.example");
+    store.allocate_ipv6("d.example");
+    assert_eq!(store.lookup_domain(a.into()), Some("a.example"));
+    assert_eq!(store.lookup_domain(a6.into()), Some("d.example"));
+}
+
+#[test]
+fn clock_preserves_other_indices_and_refreshes_in_both_directions() {
+    let mut store = store(4);
+    let [a, b, c, d] = ["a", "b", "c", "d"].map(|name| store.allocate_ipv4(name));
+    // All bits are set. The first pass clears them and wraps back to a.
+    assert_eq!(store.allocate_ipv4("e"), a);
+    assert_eq!(store.allocate_ipv4("b"), b);
+    assert_eq!(store.lookup_domain(c.into()), Some("c"));
+    assert_eq!(store.allocate_ipv4("f"), d);
+    for (ip, name) in [(a, "e"), (b, "b"), (c, "c"), (d, "f")] {
+        assert_eq!(store.lookup_domain(ip.into()), Some(name));
+    }
+    assert_eq!(store.allocate_ipv4("a"), a);
+    assert_eq!(store.lookup_domain(a.into()), Some("a"));
+}
+
+#[test]
+fn reverse_lookup_rejects_reserved_unassigned_and_outside_addresses() {
+    let mut store = store(2);
+    let (v4, v6) = store.networks();
+    store.allocate_ipv4("a");
+    store.allocate_ipv6("b");
+    for offset in [0, 1, 2, 3, 5, 6] {
+        assert_eq!(
+            store.lookup_domain(Ipv4Addr::from(u32::from(v4.addr()) + offset).into()),
+            None
+        );
+        assert_eq!(
+            store.lookup_domain(Ipv6Addr::from(u128::from(v6.addr()) + offset as u128).into()),
+            None
+        );
+    }
+    for ip in [
+        "127.0.0.1",
+        "198.19.255.255",
+        "198.20.0.4",
+        "::1",
+        "ffff::4",
+    ] {
+        assert_eq!(store.lookup_domain(ip.parse().unwrap()), None);
+    }
+    // A distant address with the same low bits must never truncate to slot zero.
+    let far = Ipv6Addr::from(u128::from(v6.addr()) + (1u128 << 64) + 4);
+    assert_eq!(store.lookup_domain(far.into()), None);
+}
+
+#[test]
+fn internal_dot_zero_and_dot_255_are_usable() {
+    let mut store = store(254);
+    for offset in 4..=257 {
+        let name = format!("host-{offset}.example");
+        let ip = store.allocate_ipv4(&name);
+        assert_eq!(ip.octets(), [198, 18, (offset >> 8) as u8, offset as u8]);
+        assert_eq!(store.lookup_domain(ip.into()), Some(name.as_str()));
+    }
+}
+
+#[test]
+fn capacity_respects_reserved_offsets_and_ipv4_broadcast() {
+    let mut config = FakeIpConfig {
+        capacity: 3,
+        ipv4: "198.18.0.0/29".parse().unwrap(),
+        ipv6: Some("fd00::/125".parse().unwrap()),
+    };
+    let mut pool = FakeIpStore::new(config).unwrap();
+    for i in 4..=6 {
+        let domain = format!("host-{i}");
+        assert_eq!(pool.allocate_ipv4(&domain).octets()[3], i);
+        assert_eq!(pool.allocate_ipv6(&domain).octets()[15], i);
+    }
+    for n in [0, 4, usize::MAX] {
+        config.capacity = n;
+        assert!(FakeIpStore::new(config).is_err());
+    }
+    config.capacity = 1;
+    config.ipv6 = Some("fd00::/126".parse().unwrap());
+    assert!(FakeIpStore::new(config).is_err());
+}
+
+#[test]
+fn ipv4_slash_30_has_no_room_after_reserved_addresses() {
+    let config = FakeIpConfig {
+        capacity: 1,
+        ipv4: "198.18.0.0/30".parse().unwrap(),
+        ..Default::default()
+    };
+    assert!(matches!(
+        FakeIpStore::new(config),
+        Err(err) if err.kind() == io::ErrorKind::InvalidInput
+    ));
+}
+
+#[test]
+fn ipv6_can_use_the_last_address_in_the_prefix() {
+    let config = FakeIpConfig {
+        capacity: 4,
+        ipv6: Some("fd00::/125".parse().unwrap()),
+        ..Default::default()
+    };
+    let mut store = FakeIpStore::new(config).unwrap();
+    let [first, _, _, last] = ["a", "b", "c", "d"].map(|name| store.allocate_ipv6(name));
+    assert_eq!(last, "fd00::7".parse::<Ipv6Addr>().unwrap());
+    assert_eq!(store.lookup_domain(last.into()), Some("d"));
+    assert_eq!(store.allocate_ipv6("e"), first);
+    assert!(matches!(
+        FakeIpStore::new(FakeIpConfig { capacity: 5, ..config }),
+        Err(err) if err.kind() == io::ErrorKind::InvalidInput
+    ));
+}
+
+#[test]
+fn mapping_preserves_exact_keys_without_dns_validation() {
+    let mut store = store(8);
+    let long = "x".repeat(512);
+    for name in [
+        "Example.org.",
+        "example.org.",
+        "example.org",
+        "",
+        "a..b",
+        "中文",
+        &long,
+    ] {
+        let v4 = store.allocate_ipv4(name);
+        let v6 = store.allocate_ipv6(name);
+        assert_eq!(store.lookup_domain(v4.into()), Some(name));
+        assert_eq!(store.lookup_domain(v6.into()), Some(name));
+    }
+    assert_ne!(
+        store.allocate_ipv4("Example.org."),
+        store.allocate_ipv4("example.org.")
+    );
+    assert_ne!(
+        store.allocate_ipv6("example.org."),
+        store.allocate_ipv6("example.org")
+    );
+}
+
+#[test]
+fn reserved_addresses_follow_the_configured_networks() {
+    let mut store = FakeIpStore::new(FakeIpConfig {
+        capacity: 4,
+        ipv4: "10.1.2.9/24".parse().unwrap(),
+        ipv6: Some("fd12:3456::9/64".parse().unwrap()),
+    })
+    .unwrap();
+    let (v4, v6) = store.networks();
+    assert_eq!(v4.to_string(), "10.1.2.0/24");
+    assert_eq!(v6.to_string(), "fd12:3456::/64");
+    for (offset, (a, b)) in [
+        (0, (v4.addr(), v6.addr())),
+        (1, store.tun_addresses()),
+        (2, store.dns_addresses()),
+        (3, store.spare_addresses()),
+    ] {
+        assert_eq!(a, Ipv4Addr::new(10, 1, 2, offset));
+        assert_eq!(
+            b,
+            Ipv6Addr::new(0xfd12, 0x3456, 0, 0, 0, 0, 0, offset.into())
+        );
+        assert_eq!(store.lookup_domain(a.into()), None);
+        assert_eq!(store.lookup_domain(b.into()), None);
+    }
+    assert_eq!(store.allocate_ipv4("a"), Ipv4Addr::new(10, 1, 2, 4));
+    assert_eq!(
+        store.allocate_ipv6("a"),
+        Ipv6Addr::new(0xfd12, 0x3456, 0, 0, 0, 0, 0, 4)
+    );
+}
+
+#[test]
+fn repeated_eviction_and_restart_keep_the_same_starting_offset() {
+    let config = FakeIpConfig {
+        capacity: 3,
+        ipv6: Some("fdab:cdef:1234::/64".parse().unwrap()),
+        ..Default::default()
+    };
+    let mut pool = FakeIpStore::new(config).unwrap();
+    for n in 0..300 {
+        let domain = format!("host-{n}.example");
+        let addr = pool.allocate_ipv4(&domain);
+        assert_eq!(addr, Ipv4Addr::new(198, 18, 0, 4 + (n % 3) as u8));
+        assert_eq!(pool.lookup_domain(addr.into()), Some(domain.as_str()));
+    }
+    let v6 = pool.allocate_ipv6("old.example");
+    let mut fresh = FakeIpStore::new(config).unwrap();
+    let v4 = Ipv4Addr::new(198, 18, 0, 4);
+    assert!(fresh.lookup_domain(v4.into()).is_none());
+    assert!(fresh.lookup_domain(v6.into()).is_none());
+    assert_eq!(fresh.allocate_ipv4("new.example"), v4);
+    assert_eq!(fresh.allocate_ipv6("new.example"), v6);
+}

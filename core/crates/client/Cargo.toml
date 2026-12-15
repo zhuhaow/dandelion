@@ -9,6 +9,8 @@ authors.workspace = true
 bytes = "1.12.2"
 dandelion-core = { path = "../core" }
 getrandom = "0.4"
+indexmap = "2.15.0"
+ipnet = "2.12.3"
 lru = "0.19.2"
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 smoltcp = { version = "0.14", default-features = false, features = ["std", "async", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp", "auto-icmp-echo-reply"] }
