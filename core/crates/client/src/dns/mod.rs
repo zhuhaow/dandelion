@@ -1,4 +1,8 @@
-//! DNS message processing without socket I/O, routing policy or caching.
+//! DNS message processing and the routing handler for a TUN inbound.
+
+mod handler;
+
+pub use handler::TunDnsHandler;
 
 use hickory_proto::{
     op::{Edns, Header, Message, MessageType, OpCode, ResponseCode, DEFAULT_MAX_PAYLOAD_LEN},
@@ -14,6 +18,9 @@ mod tests;
 /// failures (e.g. ServFail for an upstream timeout).
 #[allow(async_fn_in_trait)] // Handlers may borrow single-threaded client state.
 pub trait DnsHandler {
+    /// Advertise recursion even when the server constructs an error response.
+    const RECURSION_AVAILABLE: bool = false;
+
     async fn handle(&self, request: &Message) -> Result<Message, ResponseCode>;
 }
 
@@ -58,6 +65,7 @@ impl<H: DnsHandler> DnsServer<H> {
                 }
                 let mut error =
                     Message::error_msg(header.id, header.op_code, ResponseCode::FormErr);
+                error.metadata.recursion_available = H::RECURSION_AVAILABLE;
                 error.metadata.recursion_desired = header.recursion_desired;
                 error.metadata.checking_disabled = header.checking_disabled;
                 return error.to_vec().map(Some);
@@ -96,6 +104,7 @@ impl<H: DnsHandler> DnsServer<H> {
         response.metadata.id = meta.id;
         response.metadata.message_type = MessageType::Response;
         response.metadata.op_code = meta.op_code;
+        response.metadata.recursion_available |= H::RECURSION_AVAILABLE;
         response.metadata.recursion_desired = meta.recursion_desired;
         response.metadata.checking_disabled = meta.checking_disabled;
         if request.queries.len() == 1 {
