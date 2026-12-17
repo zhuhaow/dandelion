@@ -2,7 +2,7 @@ use std::io;
 
 const ALIGNMENT: usize = 16;
 
-/// Fixed-capacity output for one TUN write batch. Packets occupy contiguous
+/// Fixed-capacity storage for one TUN packet batch. Packets occupy contiguous
 /// 16-byte-aligned slots, with their actual lengths stored separately.
 pub struct PacketBatch {
     storage: Box<[u8]>,
@@ -83,6 +83,18 @@ impl PacketBatch {
             .chunks_exact(self.stride)
             .zip(&self.lengths[..self.count])
             .map(|(slot, &len)| &slot[..usize::from(len)])
+    }
+
+    /// Append one complete IP packet from a device.
+    pub fn push(&mut self, packet: &[u8]) -> io::Result<()> {
+        if self.is_full() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        if packet.is_empty() || packet.len() > self.mtu {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.push_with(packet.len(), |slot| slot.copy_from_slice(packet));
+        Ok(())
     }
 
     // Callers validate space and length before handing the slot to an encoder.

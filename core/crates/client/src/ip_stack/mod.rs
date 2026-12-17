@@ -2,9 +2,10 @@
 //! without link headers. The caller owns the driver loop and its work budgets.
 //!
 //! Reuse a [PacketBatch] and a Vec of [Event] across turns. Process input,
-//! call [IpStack::poll], dispatch events and write the batch to TUN before
-//! clearing it. Retry unconsumed input and poll again immediately after a
-//! full batch (before adding more output), or when the timer delay is zero.
+//! dispatch events, call [IpStack::poll] and write the batch to TUN before
+//! clearing it. If immediate replies fill the batch, flush it before polling.
+//! Retry unconsumed input and poll again promptly when polling fills the
+//! batch or the timer delay is zero.
 //! Otherwise wait on device readiness, [IpStack::wait_for_socket_activity],
 //! the returned deadline (accounting for write time), and shutdown.
 //!
@@ -61,6 +62,12 @@ pub enum Event {
     Udp(UdpDatagram),
 }
 
+pub(crate) struct Ingress {
+    pub consumed: usize,
+    /// Even a TCP ACK that emits no event can unblock pending writes.
+    pub needs_poll: bool,
+}
+
 /// Owned by one local task. Dropping the stack shuts down all streams.
 pub struct IpStack {
     config: StackConfig,
@@ -110,15 +117,28 @@ impl IpStack {
         output: &mut PacketBatch,
         events: &mut Vec<Event>,
     ) -> usize {
+        self.process_iter(packets.iter().copied(), output, events)
+            .consumed
+    }
+
+    pub(crate) fn process_iter<'a>(
+        &mut self,
+        packets: impl Iterator<Item = &'a [u8]>,
+        output: &mut PacketBatch,
+        events: &mut Vec<Event>,
+    ) -> Ingress {
         assert_eq!(output.mtu(), self.config.mtu);
         let now = self.now();
         let first_event = events.len();
-        let mut consumed = 0;
-        for &bytes in packets.iter().take(MAX_BATCH) {
+        let mut ingress = Ingress {
+            consumed: 0,
+            needs_poll: false,
+        };
+        for bytes in packets.take(MAX_BATCH) {
             if output.is_full() {
                 break;
             }
-            consumed += 1;
+            ingress.consumed += 1;
             if bytes.len() > self.config.mtu {
                 continue;
             }
@@ -136,6 +156,7 @@ impl IpStack {
                     initial_syn,
                     rst,
                 } => {
+                    ingress.needs_poll = true;
                     if let Some(stream) = self.tcp.process_packet(
                         &mut self.interface,
                         &mut device,
@@ -157,6 +178,7 @@ impl IpStack {
                     }
                 }
                 Input::Icmp if self.config.local_echo => {
+                    ingress.needs_poll = true;
                     self.interface.poll_ingress_single(
                         now,
                         &mut device,
@@ -166,7 +188,7 @@ impl IpStack {
                 Input::Icmp => {}
             }
         }
-        consumed
+        ingress
     }
 
     /// Append segments until output is full or a pass emits nothing.
@@ -208,4 +230,4 @@ impl IpStack {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

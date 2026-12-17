@@ -17,7 +17,7 @@ pub struct UdpDatagram {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct Flow {
+pub(crate) struct Flow {
     pub src: SocketAddr,
     pub dst: SocketAddr,
 }
@@ -92,27 +92,37 @@ pub(super) fn parse(bytes: &[u8]) -> Option<Input> {
 impl UdpDatagram {
     /// Append one IP packet. On WouldBlock, flush the batch and retry.
     pub fn encode(&self, output: &mut PacketBatch) -> io::Result<()> {
+        Self::encode_payload(self.src, self.dst, &self.payload, output)
+    }
+
+    // Gateway replies already own Bytes. Encode directly into the batch.
+    pub(crate) fn encode_payload(
+        source: SocketAddr,
+        destination: SocketAddr,
+        payload: &[u8],
+        output: &mut PacketBatch,
+    ) -> io::Result<()> {
         let mtu = output.mtu();
-        let src = smoltcp::wire::IpAddress::from(self.src.ip());
-        let dst = smoltcp::wire::IpAddress::from(self.dst.ip());
+        let src = smoltcp::wire::IpAddress::from(source.ip());
+        let dst = smoltcp::wire::IpAddress::from(destination.ip());
         if !src.is_unicast()
             || !dst.is_unicast()
-            || self.src.is_ipv4() != self.dst.is_ipv4()
-            || self.dst.port() == 0
-            || self.payload.len() > mtu
+            || source.is_ipv4() != destination.is_ipv4()
+            || destination.port() == 0
+            || payload.len() > mtu
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let caps = ChecksumCapabilities::default();
         let udp = UdpRepr {
-            src_port: self.src.port(),
-            dst_port: self.dst.port(),
+            src_port: source.port(),
+            dst_port: destination.port(),
         };
         let ip = IpRepr::new(
             src,
             dst,
             IpProtocol::Udp,
-            udp.header_len() + self.payload.len(),
+            udp.header_len() + payload.len(),
             64,
         );
         if ip.buffer_len() > mtu {
@@ -131,8 +141,8 @@ impl UdpDatagram {
                 &mut packet,
                 &src,
                 &dst,
-                self.payload.len(),
-                |out| out.copy_from_slice(&self.payload),
+                payload.len(),
+                |out| out.copy_from_slice(payload),
                 &caps,
             );
         });

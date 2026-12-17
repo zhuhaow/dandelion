@@ -1,5 +1,5 @@
 use super::*;
-use packet::Flow;
+pub(crate) use packet::Flow;
 use smoltcp::{
     phy::ChecksumCapabilities,
     wire::{IpProtocol, IpRepr, TcpControl, TcpPacket, TcpRepr, TcpSeqNumber},
@@ -22,7 +22,7 @@ fn flows() -> [Flow; 2] {
     ]
 }
 
-fn tcp(
+pub(crate) fn tcp(
     flow: Flow,
     control: TcpControl,
     seq: i32,
@@ -57,7 +57,7 @@ fn tcp(
     bytes
 }
 
-fn segment(bytes: &[u8], flow: Flow) -> TcpPacket<&[u8]> {
+pub(crate) fn segment(bytes: &[u8], flow: Flow) -> TcpPacket<&[u8]> {
     let offset = if flow.src.is_ipv4() { 20 } else { 40 };
     let p = TcpPacket::new_checked(&bytes[offset..]).unwrap();
     assert!(p.verify_checksum(&flow.dst.ip().into(), &flow.src.ip().into()));
@@ -107,7 +107,7 @@ impl Driver {
     }
 }
 
-fn udp_packet(msg: &UdpDatagram) -> Vec<u8> {
+pub(crate) fn udp_packet(msg: &UdpDatagram) -> Vec<u8> {
     let mut output = PacketBatch::new(1, 1500).unwrap();
     msg.encode(&mut output).unwrap();
     let bytes = output.iter().next().unwrap();
@@ -151,6 +151,30 @@ async fn connect(s: &mut Driver, flow: Flow) -> (TcpStream, TcpSeqNumber) {
     assert_eq!((stream.src(), stream.dst()), (flow.src, flow.dst));
     assert!(!s.events.iter().any(|e| matches!(e, Event::Tcp(_))));
     (stream, ack)
+}
+
+#[tokio::test(start_paused = true)]
+async fn udp_skips_poll_but_a_pure_ack_in_the_batch_requires_it() {
+    let mut s = Driver::new(StackConfig::default()).unwrap();
+    let flow = flows()[0];
+    let (_stream, ack) = connect(&mut s, flow).await;
+    let udp = udp_packet(&UdpDatagram {
+        src: flow.src,
+        dst: flow.dst,
+        payload: vec![1],
+    });
+    let ack = tcp(flow, TcpControl::None, 101, Some(ack), &[]);
+    for (packets, needs_poll) in [
+        (vec![udp.as_slice()], false),
+        (vec![ack.as_slice(), udp.as_slice()], true),
+    ] {
+        s.events.clear();
+        let ingress = s
+            .stack
+            .process_iter(packets.into_iter(), &mut s.output, &mut s.events);
+        assert!(matches!(s.events.as_slice(), [Event::Udp(_)]));
+        assert_eq!(ingress.needs_poll, needs_poll);
+    }
 }
 
 #[tokio::test(start_paused = true)]
