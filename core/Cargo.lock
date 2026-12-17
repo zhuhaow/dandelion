@@ -573,6 +573,7 @@ dependencies = [
 name = "dandelion-client"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "bytes",
  "dandelion-core",
  "getrandom 0.4.4",

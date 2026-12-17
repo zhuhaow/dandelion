@@ -249,3 +249,16 @@ fn repeated_eviction_and_restart_keep_the_same_starting_offset() {
     assert_eq!(fresh.allocate_ipv4("new.example", ()), v4);
     assert_eq!(fresh.allocate_ipv6("new.example", ()), v6);
 }
+
+#[test]
+fn udp_replies_refresh_only_the_current_outbound_and_family() {
+    let store = store(1);
+    let ip = store.allocate_ipv4("a", 1);
+    let v6 = store.allocate_ipv6("a", 2);
+    assert_eq!(store.reply_ip("a", &1, ip.into()), Some(ip.into()));
+    assert_eq!(store.reply_ip("a", &1, v6.into()), None);
+    assert_eq!(store.lookup(v6.into()), Some(("a".into(), 2)));
+    assert_eq!(store.allocate_ipv4("b", 2), ip);
+    assert_eq!(store.reply_ip("a", &1, ip.into()), None);
+    assert_eq!(store.lookup(ip.into()), Some(("b".into(), 2)));
+}

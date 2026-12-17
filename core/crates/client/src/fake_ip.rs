@@ -113,6 +113,31 @@ impl<T> FakeIpStore<T> {
         self.addresses_at(FIRST_OFFSET + index).1
     }
 
+    /// Refresh a UDP return mapping only if the domain still belongs to
+    /// this outbound. Late replies must not recreate or replace a DNS route.
+    pub(crate) fn reply_ip(&self, domain: &str, value: &T, local: IpAddr) -> Option<IpAddr>
+    where
+        T: PartialEq,
+    {
+        let pool = if local.is_ipv4() {
+            &self.ipv4
+        } else {
+            &self.ipv6
+        };
+        let mut pool = pool.borrow_mut();
+        let (index, _, current) = pool.domains.get_full(domain)?;
+        if current != value {
+            return None;
+        }
+        pool.accessed[index] = true;
+        let (v4, v6) = self.addresses_at(FIRST_OFFSET + index);
+        Some(if local.is_ipv4() {
+            v4.into()
+        } else {
+            v6.into()
+        })
+    }
+
     /// Both allocation and reverse lookup give the mapping a second chance.
     /// The result stays valid even if DNS reuses the slot during an async dial.
     pub fn lookup(&self, ip: IpAddr) -> Option<(Arc<str>, T)>

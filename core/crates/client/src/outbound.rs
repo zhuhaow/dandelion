@@ -16,7 +16,7 @@ pub enum Outbound {
     Gateway(GatewayClient),
 }
 
-/// Register outbounds during initialization, then share the table via `Rc`.
+/// Register outbounds before handing the table to the routing policy.
 /// IDs remain stable across gateway reconnects.
 #[derive(Default)]
 pub struct Outbounds {
@@ -32,6 +32,12 @@ impl Outbounds {
         let id = OutboundId(self.entries.len());
         self.entries.push(outbound);
         id
+    }
+
+    pub(crate) fn gateways(&self) -> impl Iterator<Item = OutboundId> + '_ {
+        self.entries.iter().enumerate().filter_map(|(i, outbound)| {
+            matches!(outbound, Outbound::Gateway(_)).then_some(OutboundId(i))
+        })
     }
 
     pub fn get(&self, id: OutboundId) -> Option<&Outbound> {

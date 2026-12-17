@@ -72,4 +72,8 @@ impl<R: Router> Routing<R> {
     pub fn outbound(&self, id: OutboundId) -> Option<&Outbound> {
         self.outbounds.get(id)
     }
+
+    pub(crate) fn gateways(&self) -> impl Iterator<Item = OutboundId> + '_ {
+        self.outbounds.gateways()
+    }
 }

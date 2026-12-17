@@ -6,6 +6,7 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+async-trait = "0.1.92"
 bytes = "1.12.2"
 dandelion-core = { path = "../core" }
 getrandom = "0.4"
