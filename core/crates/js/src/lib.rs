@@ -30,7 +30,7 @@ pub struct Config {
 impl Config {
     /// Evaluate one ES module before changing system DNS. Pass a resolver snapshot
     /// from the host, or None to read the system configuration on first use.
-    /// On iOS, supply a snapshot or configure all resolvers explicitly.
+    /// On iOS, automatic discovery reads plain DNS servers via libresolv.
     pub async fn load(source: &str, system: Option<Rc<Resolver>>) -> Result<Self> {
         timeout(runtime::TIMEOUT, Self::initialize(source, system))
             .await

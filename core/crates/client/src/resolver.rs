@@ -19,6 +19,8 @@ use std::{
 
 pub use hickory_resolver::net::NetError as ResolveError;
 
+#[cfg(any(target_os = "ios", all(test, target_os = "macos")))]
+mod ios;
 #[cfg(test)]
 mod tests;
 
@@ -37,11 +39,11 @@ impl Resolver {
     /// Snapshot the network's DNS configuration before installing TUN DNS.
     /// Rebuild on network changes. A local stub may itself follow system DNS
     /// changes, so its address alone does not guarantee loop-free resolution.
-    /// On iOS the host must supply upstream addresses via [`Self::new`].
+    /// On iOS this snapshots plain DNS servers, without per-domain or encrypted DNS settings.
     pub fn from_system_config() -> Result<Self, ResolveError> {
         #[cfg(target_os = "ios")]
         {
-            Err("iOS requires a host-provided resolver or explicit DNS servers".into())
+            Self::new(ios::system_config()?)
         }
 
         #[cfg(not(target_os = "ios"))]

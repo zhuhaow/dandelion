@@ -12,8 +12,7 @@ as plain objects, for example `outbound.direct({ resolver })`. Missing and
 `undefined` options select defaults. Extra arguments and `null` are errors.
 
 - `dns.system()` uses the host's resolver snapshot. Without an injected
-  resolver, the first use reads system DNS on desktop. On iOS, inject a
-  snapshot or explicitly use `dns.udp` everywhere DNS is needed.
+  resolver, the first use reads system DNS on desktop and iOS.
   All defaults share the same resolver and TTL cache.
 - `dns.udp({ servers: ["192.0.2.1", "[2001:db8::1]:5353"] })` uses explicit
   DNS servers. The default port is 53. TCP fallback uses the same port.
@@ -42,9 +41,16 @@ the fake address.
 
 ## Embedding
 
-Build targets are desktop and iOS. iOS builds generate QuickJS bindings with
-bindgen and require the matching SDK and libclang. The iOS client disables
-Hickory system discovery because it depends on macOS-only DNS APIs.
+Build targets are desktop and iOS. On macOS, the client uses bindgen and
+libclang with the target SDK to generate libresolv bindings for iOS and
+macOS tests. iOS builds also generate QuickJS bindings. When invoking Cargo
+outside Xcode for iOS, set `IPHONEOS_DEPLOYMENT_TARGET` to the host app's
+deployment target so Rust and the native libraries agree on the minimum version.
+
+On iOS, `libresolv` provides a snapshot of plain DNS server addresses.
+This does not reproduce per-domain routing or encrypted DNS settings.
+If no usable address is available, supply a resolver or configure `dns.udp`
+explicitly.
 
 1. Call `Config::load(source, system).await` on a Tokio runtime before changing
    DNS. Pass `Some(Rc<Resolver>)` for a platform-provided snapshot, or `None`.

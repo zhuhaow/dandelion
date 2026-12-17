@@ -640,6 +640,7 @@ name = "dandelion-client"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "bindgen",
  "bytes",
  "dandelion-core",
  "getrandom 0.4.4",

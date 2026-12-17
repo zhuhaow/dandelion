@@ -32,6 +32,10 @@ hickory-resolver = { version = "0.26.4", default-features = false, features = ["
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 
+# Build dependencies follow the host. Xcode supplies the iOS and macOS SDKs.
+[target.'cfg(target_os = "macos")'.build-dependencies]
+bindgen = "0.72"
+
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 tokio = { version = "1.54.2", features = ["test-util"] }
