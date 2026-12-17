@@ -41,5 +41,6 @@ opencode.json
 
 # Rust workspace
 target/
+/dist/
 **/*.rs.bk
 *.pdb
