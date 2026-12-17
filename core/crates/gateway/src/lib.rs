@@ -1,9 +1,10 @@
-//! Pure userspace L4 (TCP + UDP) Dandelion gateway.
+//! Dandelion TCP and UDP gateway with optional HTTPS reverse proxy.
 
 mod activity;
 pub mod handler;
 pub mod policy;
 pub mod resolver;
+pub mod reverse_proxy;
 pub mod tcp_proxy;
 pub mod tls;
 pub mod udp_proxy;
