@@ -1,4 +1,4 @@
-use crate::{policy::OutboundPolicy, resolver::DnsResolver};
+use crate::{activity::ActivityTracker, policy::OutboundPolicy, resolver::DnsResolver};
 use dandelion_core::{
     tcp::{connect_happy_eyeballs, DEFAULT_CONNECT_DELAY},
     transport::PendingTcpStream,
@@ -9,17 +9,13 @@ use std::{
     io::{self, IoSlice},
     net::IpAddr,
     pin::Pin,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc,
-    },
+    sync::Arc,
     task::{Context, Poll},
     time::Duration,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::TcpStream,
-    time::Instant,
 };
 
 /// Configuration parameters for [`handle_tcp`] and [`dial_target`].
@@ -79,44 +75,6 @@ pub async fn handle_tcp(
             "TCP relay ended with error: {}",
             err
         );
-    }
-}
-
-struct ActivityTracker {
-    epoch: Instant,
-    last_active_ns: AtomicU64,
-}
-
-impl ActivityTracker {
-    fn new() -> Self {
-        Self {
-            epoch: Instant::now(),
-            last_active_ns: AtomicU64::new(0),
-        }
-    }
-
-    fn touch(&self) {
-        let elapsed = self.epoch.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-        self.last_active_ns.store(elapsed, Ordering::Release);
-    }
-
-    async fn wait_idle(&self, timeout: Duration) {
-        loop {
-            let last_ns = self.last_active_ns.load(Ordering::Acquire);
-            let now = Instant::now();
-            match self
-                .epoch
-                .checked_add(Duration::from_nanos(last_ns).saturating_add(timeout))
-            {
-                Some(deadline) if now < deadline => {
-                    tokio::time::sleep_until(deadline).await;
-                }
-                None => {
-                    tokio::time::sleep_until(now + timeout).await;
-                }
-                _ => return,
-            }
-        }
     }
 }
 
