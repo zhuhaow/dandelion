@@ -595,6 +595,7 @@ dependencies = [
  "bytes",
  "futures-channel",
  "futures-core",
+ "futures-util",
  "h3",
  "h3-quinn",
  "http",

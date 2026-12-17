@@ -9,6 +9,7 @@ authors.workspace = true
 bytes = "1.12.2"
 futures-channel = "0.3.34"
 futures-core = "0.3.34"
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 h3 = "0.0.9"
 h3-quinn = { version = "0.0.12", default-features = false }
 http = "1.6.0"
