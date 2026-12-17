@@ -10,7 +10,7 @@ use hickory_resolver::{
         ResolverOpts,
     },
     net::{runtime::TokioRuntimeProvider, DnsError},
-    system_conf, TokioResolver,
+    TokioResolver,
 };
 use std::{
     net::{IpAddr, SocketAddr},
@@ -37,9 +37,18 @@ impl Resolver {
     /// Snapshot the network's DNS configuration before installing TUN DNS.
     /// Rebuild on network changes. A local stub may itself follow system DNS
     /// changes, so its address alone does not guarantee loop-free resolution.
+    /// On iOS the host must supply upstream addresses via [`Self::new`].
     pub fn from_system_config() -> Result<Self, ResolveError> {
-        let (config, options) = system_conf::read_system_conf()?;
-        Self::build(config, options)
+        #[cfg(target_os = "ios")]
+        {
+            Err("iOS requires a host-provided resolver or explicit DNS servers".into())
+        }
+
+        #[cfg(not(target_os = "ios"))]
+        {
+            let (config, options) = hickory_resolver::system_conf::read_system_conf()?;
+            Self::build(config, options)
+        }
     }
 
     /// Use only the configured servers, without system search domains or hosts overrides.

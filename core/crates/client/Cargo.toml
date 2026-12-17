@@ -11,7 +11,7 @@ bytes = "1.12.2"
 dandelion-core = { path = "../core" }
 getrandom = "0.4"
 hickory-proto = "0.26.4"
-hickory-resolver = "0.26.4"
+hickory-resolver = { version = "0.26.4", default-features = false, features = ["tokio"] }
 http = "1.6.0"
 http-body-util = "0.1.5"
 hyper = { version = "1.13.1", features = ["http1", "server", "client"] }
@@ -24,6 +24,10 @@ smoltcp = { version = "0.14", default-features = false, features = ["std", "asyn
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["io-util", "net", "sync", "time", "rt", "macros"] }
 tracing = "0.1.44"
+
+# Hickory's Apple system resolver uses SCDynamicStore, unavailable on iOS.
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+hickory-resolver = { version = "0.26.4", default-features = false, features = ["system-config"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
