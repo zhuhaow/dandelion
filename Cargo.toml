@@ -14,7 +14,7 @@ dandelion-client = { path = "crates/client" }
 
 anyhow = "1.0.105"
 bytes = "1.12.2"
-futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
+futures-util = { version = "0.3.34", default-features = false }
 hickory-proto = "0.26.4"
 hickory-resolver = { version = "0.26.4", default-features = false }
 http = "1.6.0"
@@ -23,9 +23,9 @@ hyper = "1.13.1"
 hyper-util = "0.1.22"
 lru = "0.19.2"
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
-rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-platform-verifier = "0.7.1"
 thiserror = "2.0.21"
 tokio = "1.54.2"
 tokio-rustls = { version = "0.26.6", default-features = false }
-tracing = "0.1.44"
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }

@@ -19,7 +19,7 @@ hyper-util = { workspace = true, features = ["tokio"] }
 indexmap = "2.15.0"
 ipnet = "2.12.3"
 lru.workspace = true
-rustls = { workspace = true, features = ["logging"] }
+rustls.workspace = true
 smoltcp = { version = "0.14", default-features = false, features = ["std", "async", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp", "auto-icmp-echo-reply"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "sync", "time", "rt", "macros"] }
@@ -34,7 +34,7 @@ libc = "0.2.191"
 
 # Build dependencies follow the host. Xcode supplies the iOS and macOS SDKs.
 [target.'cfg(target_os = "macos")'.build-dependencies]
-bindgen = "0.72"
+bindgen = { version = "0.72", default-features = false, features = ["runtime"] }
 
 [dev-dependencies]
 rcgen.workspace = true

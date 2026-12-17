@@ -4,10 +4,9 @@ use crate::{
 };
 use bytes::{Buf, Bytes, BytesMut};
 use futures_channel::mpsc;
-use futures_core::Stream;
+use futures_util::Stream;
 use http::{Response, StatusCode};
-use http_body::{Body, Frame, SizeHint};
-use hyper::body::Incoming;
+use hyper::body::{Body, Frame, Incoming, SizeHint};
 use std::{
     fmt,
     future::{poll_fn, Future},

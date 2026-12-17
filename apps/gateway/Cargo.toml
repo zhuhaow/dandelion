@@ -10,8 +10,8 @@ anyhow.workspace = true
 bytes.workspace = true
 clap = { version = "4.6", features = ["derive"] }
 dandelion-core.workspace = true
-futures-util.workspace = true
-hickory-resolver = { workspace = true, features = ["default"] }
+futures-util = { workspace = true, features = ["std"] }
+hickory-resolver = { workspace = true, features = ["system-config", "tokio"] }
 http.workspace = true
 hyper = { workspace = true, features = ["client", "http1", "http2"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "tls12", "ring"] }
@@ -20,11 +20,11 @@ instant-acme = { version = "0.8", default-features = false, features = ["hyper-r
 lru.workspace = true
 percent-encoding = "2.3"
 rcgen.workspace = true
-rustls = { workspace = true, features = ["logging"] }
+rustls.workspace = true
 rustls-platform-verifier.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0"
-socket2 = { version = "0.6.7", features = ["all"] }
+socket2 = "0.6.7"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time", "macros", "signal"] }
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
@@ -35,6 +35,7 @@ x509-parser = "0.18"
 
 [dev-dependencies]
 http-body-util.workspace = true
+hyper = { workspace = true, features = ["server"] }
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls.workspace = true

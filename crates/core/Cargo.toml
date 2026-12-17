@@ -8,16 +8,14 @@ authors.workspace = true
 [dependencies]
 bytes.workspace = true
 futures-channel = "0.3.34"
-futures-core = "0.3.34"
-futures-util.workspace = true
+futures-util = { workspace = true, features = ["alloc"] }
 h3 = "0.0.9"
 h3-quinn = { version = "0.0.12", default-features = false }
 http.workspace = true
-http-body = "1.1.0"
 hyper = { workspace = true, features = ["http1", "http2", "client", "server"] }
-hyper-util = { workspace = true, features = ["tokio", "server-auto", "http1", "http2"] }
+hyper-util = { workspace = true, features = ["tokio", "server-auto"] }
 quinn = { version = "0.11.12", default-features = false, features = ["rustls-ring", "runtime-tokio"] }
-rustls = { workspace = true, features = ["logging"] }
+rustls.workspace = true
 subtle = "2.6.1"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time", "macros"] }
