@@ -50,6 +50,7 @@ where
 /// Request/response HTTP body backed by a single payload, a byte stream channel, or a UDP queue.
 pub(super) enum H2Body {
     Full(Option<Bytes>),
+    Http(Box<Incoming>),
     Stream(mpsc::Receiver<Bytes>),
     UdpMessages {
         rx: mpsc::Receiver<UdpMessage>,
@@ -87,6 +88,9 @@ impl Body for H2Body {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         match &mut *self {
+            Self::Http(body) => Pin::new(body.as_mut())
+                .poll_frame(cx)
+                .map_err(io::Error::other),
             Self::Full(data) => Poll::Ready(data.take().map(|b| Ok(Frame::data(b)))),
             Self::Stream(rx) => match ready!(Pin::new(rx).poll_next(cx)) {
                 Some(chunk) => Poll::Ready(Some(Ok(Frame::data(chunk)))),
@@ -118,6 +122,7 @@ impl Body for H2Body {
 
     fn is_end_stream(&self) -> bool {
         match self {
+            Self::Http(body) => body.is_end_stream(),
             Self::Full(data) => data.is_none(),
             Self::Stream(_) | Self::UdpMessages { .. } => false,
         }
@@ -125,6 +130,7 @@ impl Body for H2Body {
 
     fn size_hint(&self) -> SizeHint {
         match self {
+            Self::Http(body) => body.size_hint(),
             Self::Full(Some(data)) => SizeHint::with_exact(data.len() as u64),
             Self::Full(None) => SizeHint::with_exact(0),
             Self::Stream(_) | Self::UdpMessages { .. } => SizeHint::default(),

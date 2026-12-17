@@ -5,7 +5,7 @@ mod stream;
 mod tests;
 
 pub use client::H2ClientSession;
-pub use server::H2Server;
+pub use server::{H2Server, HttpHandler};
 pub(crate) use stream::{H2ProxyStream, H2UdpReceiver, H2UdpSender};
 
 use self::stream::next_frame;

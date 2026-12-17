@@ -6,8 +6,8 @@ use super::{
 use crate::{
     auth::{Endpoint, Route, ServerAuth},
     transport::{
-        decoy_response, encode_tcp_resp, tls, PendingTcpStream, ProxyStream, ServerHandler,
-        TransportError, UdpReceiver, UdpSender, DEFAULT_STREAM_CHANNEL_CAPACITY,
+        decoy_response, encode_tcp_resp, tls, BoxFuture, PendingTcpStream, ProxyStream,
+        ServerHandler, TransportError, UdpReceiver, UdpSender, DEFAULT_STREAM_CHANNEL_CAPACITY,
         GRACEFUL_SHUTDOWN_TIMEOUT, HANDSHAKE_READ_TIMEOUT, MAX_AUTH_PADDING_BYTES,
     },
     wire::TcpConnectStatus,
@@ -94,12 +94,32 @@ async fn handle_h2_tcp_stream<H: ServerHandler>(
     }
 }
 
-/// TLS + HTTP/2 server with HTTP/1.1 decoy fallback for unauthenticated probes.
+/// Optional service for ordinary HTTPS requests outside the gateway namespace.
+/// Return an error status for a local response, or 404 for the default page.
+pub trait HttpHandler: Send + Sync + 'static {
+    fn handle(
+        &self,
+        request: Request<Incoming>,
+        peer: SocketAddr,
+    ) -> BoxFuture<'_, Result<Response<Incoming>, StatusCode>>;
+}
+
+struct Connection<H> {
+    auth: Arc<ServerAuth>,
+    handler: Arc<H>,
+    http: Option<Arc<dyn HttpHandler>>,
+    peer: SocketAddr,
+    config: H2Config,
+    udp_active: Arc<AtomicBool>,
+}
+
+/// TLS server with optional HTTP/1.1 and HTTP/2 fallback.
 pub struct H2Server {
     listener: TcpListener,
     tls_acceptor: TlsAcceptor,
     auth: Arc<ServerAuth>,
     config: H2Config,
+    http: Option<Arc<dyn HttpHandler>>,
 }
 
 impl H2Server {
@@ -122,8 +142,15 @@ impl H2Server {
             listener,
             tls_acceptor: TlsAcceptor::from(h2_tls),
             auth: Arc::new(auth),
+            http: None,
             config,
         })
+    }
+
+    /// Serve ordinary HTTP requests on the same TLS listener.
+    pub fn with_http_handler(mut self, handler: impl HttpHandler) -> Self {
+        self.http = Some(Arc::new(handler));
+        self
     }
 
     /// Returns the local socket address bound by this server.
@@ -172,9 +199,14 @@ impl H2Server {
                         }
                     };
                     let tls_acceptor = self.tls_acceptor.clone();
-                    let auth = self.auth.clone();
-                    let config = self.config;
-                    let handler = handler.clone();
+                    let connection = Connection {
+                        auth: self.auth.clone(),
+                        handler: handler.clone(),
+                        http: self.http.clone(),
+                        peer: peer_addr,
+                        config: self.config,
+                        udp_active: Arc::new(AtomicBool::new(false)),
+                    };
                     let mut conn_shutdown = shutdown_rx.clone();
                     let conn_done = done_tx.clone();
 
@@ -183,9 +215,7 @@ impl H2Server {
                         if let Err(err) = Self::serve_connection(
                             tcp,
                             tls_acceptor,
-                            auth,
-                            config,
-                            handler,
+                            connection,
                             &mut conn_shutdown,
                         )
                         .await
@@ -209,9 +239,7 @@ impl H2Server {
     async fn serve_connection<H: ServerHandler>(
         tcp: TcpStream,
         tls_acceptor: TlsAcceptor,
-        auth: Arc<ServerAuth>,
-        config: H2Config,
-        handler: Arc<H>,
+        connection: Connection<H>,
         conn_shutdown: &mut watch::Receiver<bool>,
     ) -> Result<(), TransportError> {
         let _ = tcp.set_nodelay(true);
@@ -231,16 +259,12 @@ impl H2Server {
             return Ok(());
         }
 
-        let udp_active = Arc::new(AtomicBool::new(false));
+        let config = connection.config;
+        let enable_http = connection.http.is_some();
+        let connection = Arc::new(connection);
         let service = service_fn(move |req| {
-            let auth = auth.clone();
-            let udp_active = udp_active.clone();
-            let handler = handler.clone();
-            async move {
-                Ok::<_, std::convert::Infallible>(
-                    Self::handle_request(req, auth, udp_active, config, handler).await,
-                )
-            }
+            let connection = connection.clone();
+            async move { Ok::<_, std::convert::Infallible>(connection.handle_request(req).await) }
         });
 
         let mut builder = auto::Builder::new(TokioExecutor::new());
@@ -257,7 +281,10 @@ impl H2Server {
             .keep_alive_interval(config.keep_alive_interval)
             .keep_alive_timeout(config.keep_alive_timeout);
 
-        let conn = builder.serve_connection(TokioIo::new(tls_stream), service);
+        if enable_http {
+            builder.http2().enable_connect_protocol();
+        }
+        let conn = builder.serve_connection_with_upgrades(TokioIo::new(tls_stream), service);
         tokio::pin!(conn);
 
         tokio::select! {
@@ -269,22 +296,40 @@ impl H2Server {
             }
         }
     }
+}
 
-    async fn handle_request<H: ServerHandler>(
-        req: Request<Incoming>,
-        auth: Arc<ServerAuth>,
-        udp_active: Arc<AtomicBool>,
-        config: H2Config,
-        handler: Arc<H>,
-    ) -> Response<H2Body> {
-        if req.version() != Version::HTTP_2 {
+impl<H: ServerHandler> Connection<H> {
+    async fn public_http(&self, req: Request<Incoming>) -> Response<H2Body> {
+        let Some(http) = &self.http else {
+            return decoy_h2_response();
+        };
+        if self.auth.is_private(req.uri().path(), req.headers()) {
             return decoy_h2_response();
         }
+        match http.handle(req, self.peer).await {
+            Ok(response) => response.map(|body| H2Body::Http(Box::new(body))),
+            Err(StatusCode::NOT_FOUND) => decoy_h2_response(),
+            Err(status) => {
+                let mut response = Response::new(H2Body::full(Bytes::new()));
+                *response.status_mut() = status;
+                response
+            }
+        }
+    }
 
-        let (endpoint, user_id) = match auth.classify(req.method(), req.uri(), req.headers()) {
+    async fn handle_request(&self, req: Request<Incoming>) -> Response<H2Body> {
+        match req.version() {
+            Version::HTTP_2 => {}
+            Version::HTTP_11 => return self.public_http(req).await,
+            _ => return decoy_h2_response(),
+        }
+
+        let (endpoint, user_id) = match self.auth.classify(req.method(), req.uri(), req.headers()) {
             Route::Authenticated { endpoint, user_id } => (endpoint, user_id.to_owned()),
-            Route::Decoy => return decoy_h2_response(),
+            Route::Decoy => return self.public_http(req).await,
         };
+        let config = self.config;
+        let handler = self.handler.clone();
 
         match endpoint {
             Endpoint::Auth => {
@@ -314,6 +359,7 @@ impl H2Server {
                 ok_h2_response(H2Body::stream(resp_rx))
             }
             Endpoint::UdpProxy => {
+                let udp_active = self.udp_active.clone();
                 if udp_active
                     .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                     .is_err()

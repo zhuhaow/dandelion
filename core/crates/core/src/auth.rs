@@ -79,6 +79,7 @@ impl fmt::Debug for UserCredential {
 
 #[derive(Clone)]
 struct EndpointPaths {
+    prefix: String,
     auth: String,
     tcp: String,
     udp: String,
@@ -108,16 +109,18 @@ impl EndpointPaths {
             }
         }
 
-        let base = if trimmed.is_empty() {
-            format!("/{PROTOCOL_VERSION_SEGMENT}")
+        let prefix = if trimmed.is_empty() {
+            String::new()
         } else {
-            format!("/{trimmed}/{PROTOCOL_VERSION_SEGMENT}")
+            format!("/{trimmed}")
         };
+        let base = format!("{prefix}/{PROTOCOL_VERSION_SEGMENT}");
         // The longest endpoint must fit the same HTTP path parser used by both clients.
         let auth = format!("{base}/auth");
         http::uri::PathAndQuery::try_from(auth.as_str())
             .map_err(|_| AuthError::InvalidPrefix("prefix produces an invalid HTTP path"))?;
         Ok(Self {
+            prefix,
             auth,
             tcp: format!("{base}/tcp"),
             udp: format!("{base}/udp"),
@@ -145,6 +148,8 @@ impl EndpointPaths {
     }
 }
 
+const BEARER_PREFIX: &str = "Bearer ";
+
 fn build_bearer_header(token: &str) -> Result<HeaderValue, AuthError> {
     if token.is_empty() {
         return Err(AuthError::EmptyToken);
@@ -155,7 +160,7 @@ fn build_bearer_header(token: &str) -> Result<HeaderValue, AuthError> {
         ));
     }
 
-    let mut value = HeaderValue::from_str(&format!("Bearer {token}"))
+    let mut value = HeaderValue::from_str(&format!("{BEARER_PREFIX}{token}"))
         .map_err(|_| AuthError::InvalidToken("token contains invalid HTTP header bytes"))?;
     value.set_sensitive(true);
     Ok(value)
@@ -253,6 +258,38 @@ impl ServerAuth {
         self.users.len()
     }
 
+    /// Keep the private namespace and any misplaced gateway credentials
+    /// out of the public HTTP handler, even on malformed requests.
+    pub(crate) fn is_private(&self, path: &str, headers: &HeaderMap) -> bool {
+        let prefix = &self.paths.prefix;
+        if self.paths.match_path(path).is_some()
+            || (!prefix.is_empty()
+                && path
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+        {
+            return true;
+        }
+        // Accept HTTP scheme casing and extra spaces only for leak prevention.
+        // Protocol authentication below still requires the exact wire format.
+        headers.get_all(AUTHORIZATION).iter().any(|value| {
+            let Some((scheme, token)) = value
+                .as_bytes()
+                .trim_ascii()
+                .split_at_checked(BEARER_PREFIX.len())
+            else {
+                return false;
+            };
+            if !scheme.eq_ignore_ascii_case(BEARER_PREFIX.as_bytes()) {
+                return false;
+            }
+            let token = token.trim_ascii_start();
+            self.users
+                .iter()
+                .any(|user| bool::from(token.ct_eq(&user.expected_header[BEARER_PREFIX.len()..])))
+        })
+    }
+
     /// Classifies an incoming HTTP request into either an authenticated endpoint or [`Route::Decoy`].
     pub fn classify<'a>(&'a self, method: &Method, uri: &Uri, headers: &HeaderMap) -> Route<'a> {
         if *method != Method::POST || uri.query().is_some() {
@@ -332,6 +369,38 @@ mod tests {
             assert_eq!(client.path(Endpoint::Auth), expected_auth);
             assert_eq!(client.path(Endpoint::TcpProxy), expected_tcp);
             assert_eq!(client.path(Endpoint::UdpProxy), expected_udp);
+        }
+    }
+
+    #[test]
+    fn empty_prefix_reserves_only_protocol_paths_and_gateway_credentials() {
+        let auth = ServerAuth::new("", [UserCredential::new("alice", "key")]).unwrap();
+        let mut headers = HeaderMap::new();
+        for path in ["/v1/auth", "/v1/tcp", "/v1/udp"] {
+            assert!(auth.is_private(path, &headers));
+        }
+        headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer website"));
+        assert!(!auth.is_private("/v1/posts", &headers));
+        headers.append(AUTHORIZATION, HeaderValue::from_static("Bearer key"));
+        assert!(auth.is_private("/wrong/v1/auth", &headers));
+    }
+
+    #[test]
+    fn misplaced_bearer_variants_are_private_but_do_not_authenticate() {
+        let auth = ServerAuth::new("/secret", [UserCredential::new("alice", "Key")]).unwrap();
+        let endpoint = "/secret/v1/auth".parse().unwrap();
+        let mut headers = HeaderMap::new();
+        for value in ["bearer Key", "Bearer  Key", "BeArEr   Key"] {
+            headers.insert(AUTHORIZATION, HeaderValue::from_static(value));
+            assert!(auth.is_private("/public", &headers));
+            assert_eq!(
+                auth.classify(&Method::POST, &endpoint, &headers),
+                Route::Decoy
+            );
+        }
+        for value in ["Basic Key", "Bearer key", "BearerKey", "Bearer"] {
+            headers.insert(AUTHORIZATION, HeaderValue::from_static(value));
+            assert!(!auth.is_private("/public", &headers));
         }
     }
 
