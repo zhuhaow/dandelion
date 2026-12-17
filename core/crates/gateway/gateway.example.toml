@@ -25,3 +25,25 @@ domains = ["gateway.example.com"]
 # mode = "manual"
 # cert = "./fullchain.pem"
 # key = "./privkey.pem"
+
+# Optional public HTTPS reverse proxy on the same TCP listener (HTTP/1.1,
+# HTTP/2 and WebSocket). HTTP/3 remains dedicated to Dandelion.
+# First matching rule wins. Omit host or path to match any. With both omitted
+# all public requests go to this upstream. Include public hosts in your cert.
+# The private path_prefix and its descendants always belong to Dandelion.
+# Without a prefix, /v1/auth, /v1/tcp and /v1/udp remain reserved.
+#
+# [[reverse_proxy]]
+# host = "gateway.example.com" # exact hostname without port
+# path = "/api"                # /api and /api/... but not /apix
+# upstream = "http://127.0.0.1:3000"
+#
+# [[reverse_proxy]]
+# upstream = "https://origin.example.com"
+#
+# Use origins only. Paths with . or .. segments (including percent-encoded
+# forms) are rejected. Other paths and queries are preserved. The upstream
+# receives HTTP/1.1 with its own Host and fresh X-Forwarded-For/Host/Proto.
+# HTTP/1.1 handles Expect: 100-continue locally. HTTP/2 requests with Expect
+# receive 417 and can be retried without that header.
+# Only expose services intended for public access. Do not point back here.

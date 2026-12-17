@@ -3,7 +3,9 @@ mod config;
 use anyhow::{Context, Result};
 use clap::Parser;
 use dandelion_core::transport::{h2::H2Server, h3::H3Server};
-use dandelion_gateway::{GatewayHandler, GatewayTls, HickoryDnsResolver, TlsConfig};
+use dandelion_gateway::{
+    reverse_proxy::ReverseProxy, GatewayHandler, GatewayTls, HickoryDnsResolver, TlsConfig,
+};
 use futures_util::{stream::FuturesUnordered, FutureExt, StreamExt};
 use std::{path::PathBuf, sync::Arc};
 use tokio::signal;
@@ -44,7 +46,7 @@ async fn run(config: config::Config) -> Result<()> {
     let handler = Arc::new(GatewayHandler::new(Arc::new(
         HickoryDnsResolver::from_system_conf()?,
     )));
-    let h2 = H2Server::bind(
+    let mut h2 = H2Server::bind(
         config.listen,
         tls.h2_server_config(),
         config.auth.clone(),
@@ -52,6 +54,9 @@ async fn run(config: config::Config) -> Result<()> {
     )
     .await
     .with_context(|| format!("cannot bind TCP {}", config.listen))?;
+    if !config.reverse_proxy.is_empty() {
+        h2 = h2.with_http_handler(ReverseProxy::new(config.reverse_proxy)?);
+    }
     let addr = h2.local_addr()?;
     let h3 = H3Server::bind(
         addr,

@@ -1,6 +1,6 @@
 use anyhow::{anyhow, ensure, Context, Result};
 use dandelion_core::auth::{ServerAuth, UserCredential};
-use dandelion_gateway::TlsConfig;
+use dandelion_gateway::{reverse_proxy::ProxyRoute, TlsConfig};
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -13,6 +13,7 @@ use tracing::level_filters::LevelFilter;
 pub struct Config {
     pub listen: SocketAddr,
     pub auth: ServerAuth,
+    pub reverse_proxy: Vec<ProxyRoute>,
     pub tls: TlsConfig,
     pub log_level: LevelFilter,
 }
@@ -23,9 +24,19 @@ struct FileConfig {
     listen: SocketAddr,
     #[serde(default)]
     path_prefix: String,
+    #[serde(default)]
+    reverse_proxy: Vec<Rule>,
     users: BTreeMap<String, String>,
     tls: Tls,
     log_level: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rule {
+    host: Option<String>,
+    path: Option<String>,
+    upstream: String,
 }
 
 #[derive(Deserialize)]
@@ -109,7 +120,17 @@ fn parse(input: &str, base: &Path) -> Result<Config> {
             }
         }
     };
+    let reverse_proxy = file
+        .reverse_proxy
+        .into_iter()
+        .enumerate()
+        .map(|(i, rule)| {
+            ProxyRoute::new(rule.host, rule.path, &rule.upstream)
+                .with_context(|| format!("invalid reverse_proxy rule {}", i + 1))
+        })
+        .collect::<Result<_>>()?;
     Ok(Config {
+        reverse_proxy,
         listen: file.listen,
         auth,
         tls,

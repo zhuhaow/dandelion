@@ -217,3 +217,36 @@ key = "key.pem"
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+#[test]
+fn check_reverse_proxy_rules_offline() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("gateway.toml");
+    let check = |rule: &str| {
+        fs::write(&file, format!("{ACME}\n[[reverse_proxy]]\n{rule}")).unwrap();
+        Command::new(BIN)
+            .args(["--check", "-c"])
+            .arg(&file)
+            .output()
+            .unwrap()
+    };
+    let valid = "host = 'example.com'\npath = '/api'\nupstream = 'https://backend.invalid:4443'\n[[reverse_proxy]]\nupstream = 'http://[::1]:8080/'";
+    assert!(check(valid).status.success());
+    for rule in [
+        "upstream = 'file:///tmp/file'",
+        "upstream = 'https://user:secret@host'",
+        "upstream = 'http://host:99999'",
+        "upstream = 'http://host/api'",
+        "upstream = 'http://host?query'",
+        "upstream = 'http://host'\npath = 'relative'",
+        "upstream = 'http://host'\npath = '/api/./v1'",
+        "upstream = 'http://host'\npath = '/api/%2E.'",
+        "upstream = 'http://host'\nhost = 'host:8080'",
+        "upstream = 'http://host'\nstrip_prefix = true",
+        "host = 'example.com'",
+    ] {
+        let result = check(rule);
+        assert!(!result.status.success(), "{rule}");
+        assert!(!String::from_utf8_lossy(&result.stderr).contains("secret"));
+    }
+}
