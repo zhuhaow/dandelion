@@ -1,0 +1,25 @@
+[package]
+name = "dandelion-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+bytes.workspace = true
+futures-channel = "0.3.34"
+futures-core = "0.3.34"
+futures-util.workspace = true
+h3 = "0.0.9"
+h3-quinn = { version = "0.0.12", default-features = false }
+http.workspace = true
+http-body = "1.1.0"
+hyper = { workspace = true, features = ["http1", "http2", "client", "server"] }
+hyper-util = { workspace = true, features = ["tokio", "server-auto", "http1", "http2"] }
+quinn = { version = "0.11.12", default-features = false, features = ["rustls-ring", "runtime-tokio"] }
+rustls = { workspace = true, features = ["logging"] }
+subtle = "2.6.1"
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time", "macros"] }
+tokio-rustls.workspace = true
+tracing.workspace = true

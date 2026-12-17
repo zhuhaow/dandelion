@@ -14,19 +14,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      # Rustls on windows depends on aws-lc, which depends on nasm.
-      - uses: ilammy/setup-nasm@v1
-        if: runner.os == 'Windows'
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            core
       - name: cargo fmt
-        run: cargo fmt --all --manifest-path core/Cargo.toml -- --check
+        run: cargo fmt --all -- --check
       - name: cargo clippy
-        run: cargo clippy --workspace --locked --all-targets --all-features --manifest-path core/Cargo.toml -- -D warnings
+        run: cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
       - name: cargo test
-        run: cargo test --workspace --locked --manifest-path core/Cargo.toml -- --include-ignored
+        run: cargo test --workspace --locked -- --include-ignored

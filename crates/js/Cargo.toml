@@ -1,0 +1,23 @@
+[package]
+name = "dandelion-js"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+dandelion-client.workspace = true
+dandelion-core.workspace = true
+rquickjs = { version = "0.15.0", features = ["futures", "macro"] }
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
+tokio = { workspace = true, features = ["net", "time", "macros", "sync"] }
+
+# QuickJS ships pre-generated bindings for macOS, but not iOS.
+[target.'cfg(target_os = "ios")'.dependencies]
+rquickjs = { version = "0.15.0", features = ["bindgen"] }
+
+[dev-dependencies]
+hickory-proto.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }

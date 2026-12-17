@@ -1,0 +1,41 @@
+[package]
+name = "dandelion-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+async-trait = "0.1.92"
+bytes.workspace = true
+dandelion-core.workspace = true
+getrandom = "0.4"
+hickory-proto.workspace = true
+hickory-resolver = { workspace = true, features = ["tokio"] }
+http.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["http1", "server", "client"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+indexmap = "2.15.0"
+ipnet = "2.12.3"
+lru.workspace = true
+rustls = { workspace = true, features = ["logging"] }
+smoltcp = { version = "0.14", default-features = false, features = ["std", "async", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp", "auto-icmp-echo-reply"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "sync", "time", "rt", "macros"] }
+tracing.workspace = true
+
+# Hickory's Apple system resolver uses SCDynamicStore, unavailable on iOS.
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+hickory-resolver = { workspace = true, features = ["system-config"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+# Build dependencies follow the host. Xcode supplies the iOS and macOS SDKs.
+[target.'cfg(target_os = "macos")'.build-dependencies]
+bindgen = "0.72"
+
+[dev-dependencies]
+rcgen.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

@@ -37,3 +37,8 @@ CLAUDE.md
 .windsurf/
 .opencode/
 opencode.json
+
+# Rust workspace
+target/
+**/*.rs.bk
+*.pdb
