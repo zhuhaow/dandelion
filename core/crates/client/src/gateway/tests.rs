@@ -32,10 +32,17 @@ impl ServerHandler for Echo {
     fn handle_tcp(
         &self,
         _: String,
-        _: TcpConnectReq,
+        request: TcpConnectReq,
         pending: PendingTcpStream,
     ) -> BoxFuture<'static, ()> {
         Box::pin(async move {
+            if request.addr == TargetAddr::Domain("refused.test".into()) {
+                pending
+                    .reject(dandelion_core::wire::TcpConnectStatus::DialFailed)
+                    .await
+                    .unwrap();
+                return;
+            }
             let stream = pending.accept().await.unwrap();
             let (mut read, mut write) = tokio::io::split(stream);
             let _ = tokio::io::copy(&mut read, &mut write).await;
@@ -473,4 +480,19 @@ async fn dropping_client_cancels_dial_without_waiters() {
             .unwrap();
         })
         .await;
+}
+
+pub(crate) async fn echo_gateway(mode: TransportMode) -> GatewayClient {
+    let (server, udp) = Server::h2().await;
+    if mode == TransportMode::Quic {
+        server.start_quic(udp);
+    }
+    GatewayClient::new(server.config(mode))
+}
+
+pub(crate) async fn silent_quic_gateway() -> (GatewayClient, UdpSocket) {
+    let (server, silent) = Server::h2().await;
+    let mut config = server.config(TransportMode::Quic);
+    config.quic_timeout = Duration::from_secs(30);
+    (GatewayClient::new(config), silent)
 }

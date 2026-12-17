@@ -56,3 +56,6 @@ pub async fn run<R: Router + 'static>(
     tasks.shutdown().await;
     result?
 }
+
+#[cfg(test)]
+mod tests;
