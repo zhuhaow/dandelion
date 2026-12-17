@@ -568,12 +568,98 @@ async fn stalled_udp_dial_does_not_block_another_gateway() {
 }
 
 #[tokio::test]
-async fn no_inbounds_is_an_error() {
+async fn shutdown_releases_inbounds_and_active_tasks_before_restart() {
+    run_local(async {
+        let (mut listener, addr) = listen().await;
+        for _ in 0..2 {
+            let (routing, rules) = routing(Outbound::Direct(Direct {
+                resolver: resolver(),
+            }));
+            let (inbound, host) = tun(false);
+            let (socks, socks_addr) = listen().await;
+            let proxies = [ProxyInbound::http(listener), ProxyInbound::socks5(socks)];
+            let mut peer = TcpStream::connect(socks_addr).await.unwrap();
+            let (stop, stopped) = tokio::sync::oneshot::channel();
+            let driver = tokio::task::spawn_local(async move {
+                // Signal from the host while the proxy is waiting for CONNECT.
+                peer.write_all(b"\x05\x01\x00").await.unwrap();
+                assert_eq!(peer.read_u16().await.unwrap(), 0x0500);
+                stop.send(()).unwrap();
+                assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
+            });
+            run_until_shutdown(routing, Some(inbound), proxies, async {
+                stopped.await.unwrap();
+            })
+            .await
+            .unwrap();
+
+            // No yield or teardown of the host LocalSet between runs.
+            assert!(host.tx.is_closed());
+            assert_eq!(Rc::strong_count(&rules.calls), 1);
+            listener = TcpListener::bind(addr).await.unwrap();
+            driver.await.unwrap();
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn ready_shutdown_skips_queued_tun_input() {
     let (routing, _) = routing(Outbound::Direct(Direct {
         resolver: resolver(),
     }));
+    let (inbound, host) = tun(false);
+    let syn = tcp(host.flow, TcpControl::Syn, 100, None, &[]);
+    host.tx.try_send(syn).unwrap();
+    run_until_shutdown(routing, Some(inbound), [], std::future::ready(()))
+        .await
+        .unwrap();
+    // The device was dropped without sending a SYN-ACK.
+    assert!(host.tx.is_closed());
+    assert!(host.rx.is_empty());
+}
+
+#[tokio::test]
+async fn inbound_failure_releases_other_listeners_without_host_local_set() {
+    let (routing, _) = routing(Outbound::Direct(Direct {
+        resolver: resolver(),
+    }));
+    let (mut inbound, host) = tun(false);
+    inbound.stack.mtu = 0;
+    let (listener, addr) = listen().await;
+    let client = run_until_shutdown(
+        routing,
+        Some(inbound),
+        [ProxyInbound::http(listener)],
+        std::future::pending(),
+    );
+    let err = timeout(Duration::from_secs(5), client)
+        .await
+        .expect("client stalled")
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    assert!(host.tx.is_closed());
+    TcpListener::bind(addr).await.unwrap();
+}
+
+#[tokio::test]
+async fn no_inbounds_is_an_error() {
+    let policy = || {
+        routing(Outbound::Direct(Direct {
+            resolver: resolver(),
+        }))
+        .0
+    };
     assert_eq!(
-        run(routing, None, []).await.unwrap_err().kind(),
+        run(policy(), None, []).await.unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+    // An already signalled stop must not hide an invalid configuration.
+    assert_eq!(
+        run_until_shutdown(policy(), None, [], std::future::ready(()))
+            .await
+            .unwrap_err()
+            .kind(),
         io::ErrorKind::InvalidInput
     );
 }

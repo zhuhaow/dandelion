@@ -60,8 +60,12 @@ explicitly.
    `tun.mtu`, `tun.fake_ip.networks()`, `tun.fake_ip.tun_addresses()` and
    `tun.fake_ip.dns_addresses()` to configure the device, then call
    `tun.attach(device)`. The host owns network setup and teardown.
-3. Run `dandelion_client::run(config.routing, tun, proxies)` inside a Tokio
-   `LocalSet` with at least one inbound. Rebuild on network changes.
+3. Await `dandelion_client::run_until_shutdown(config.routing, tun, proxies, stop)`
+   directly on Tokio with at least one inbound. The client future is `!Send`.
+   Pass a `stop` future that resolves to `()` when the host wants to stop.
+   The client owns a private `LocalSet` and cancels active transfers on
+   shutdown. Once the call returns, the host can restore network settings,
+   reload the configuration and rebind the ports.
 
 Use trusted scripts. Each configuration owns a QuickJS runtime with a 16 MiB
 heap limit and a 512 KiB stack budget. A 100 ms interrupt budget per poll
