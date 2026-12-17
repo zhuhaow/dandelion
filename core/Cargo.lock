@@ -578,14 +578,20 @@ dependencies = [
  "getrandom 0.4.4",
  "hickory-proto",
  "hickory-resolver",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "indexmap",
  "ipnet",
+ "libc",
  "lru",
  "rcgen",
  "rustls",
  "smoltcp",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

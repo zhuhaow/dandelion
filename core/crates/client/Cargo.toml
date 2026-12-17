@@ -11,14 +11,22 @@ dandelion-core = { path = "../core" }
 getrandom = "0.4"
 hickory-proto = "0.26.4"
 hickory-resolver = "0.26.4"
+http = "1.6.0"
+http-body-util = "0.1.5"
+hyper = { version = "1.13.1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1.22", features = ["tokio"] }
 indexmap = "2.15.0"
 ipnet = "2.12.3"
 lru = "0.19.2"
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 smoltcp = { version = "0.14", default-features = false, features = ["std", "async", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp", "auto-icmp-echo-reply"] }
 thiserror = "2.0.21"
-tokio = { version = "1.54.2", features = ["io-util", "sync", "time", "rt", "macros"] }
+tokio = { version = "1.54.2", features = ["io-util", "net", "sync", "time", "rt", "macros"] }
+tracing = "0.1.44"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
-tokio = { version = "1.54.2", features = ["net", "test-util"] }
+tokio = { version = "1.54.2", features = ["test-util"] }
