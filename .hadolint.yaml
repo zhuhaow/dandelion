@@ -1,6 +1,0 @@
-# Following source doesn't work in most setups
-ignored:
-  - SC1090
-  - SC1091
-  # We don't really care about reproducibility that much
-  - DL3008

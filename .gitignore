@@ -31,6 +31,7 @@ CLAUDE.md
 .codex/
 .gemini/
 .vscode/mcp.json
+.trunk/
 .claude/skills
 .cursor/
 .antigravity/
