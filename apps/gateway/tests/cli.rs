@@ -14,6 +14,20 @@ domains = ["example.com"]
 "#;
 
 #[test]
+fn version_identifies_the_build() {
+    let output = Command::new(BIN).arg("--version").output().unwrap();
+    let version = match option_env!("DANDELION_GATEWAY_VERSION") {
+        None | Some("") => env!("CARGO_PKG_VERSION"),
+        Some(value) => value,
+    };
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        format!("dandelion-gateway {version}")
+    );
+}
+
+#[test]
 fn check_default_file_without_creating_acme_cache() {
     let dir = tempdir().unwrap();
     fs::write(dir.path().join("gateway.toml"), ACME).unwrap();

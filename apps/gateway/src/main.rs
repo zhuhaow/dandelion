@@ -11,7 +11,12 @@ use std::{path::PathBuf, sync::Arc};
 use tokio::signal;
 
 #[derive(Parser)]
-#[command(version, about = "Dandelion HTTP/2 and HTTP/3 gateway")]
+#[command(
+    version = option_env!("DANDELION_GATEWAY_VERSION")
+        .filter(|v| !v.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION")),
+    about = "Dandelion HTTP/2 and HTTP/3 gateway"
+)]
 struct Args {
     /// Path to the gateway TOML file
     #[arg(short, long, default_value = "gateway.toml")]
