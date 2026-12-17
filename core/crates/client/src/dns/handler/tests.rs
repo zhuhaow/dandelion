@@ -5,7 +5,7 @@ use crate::{
     dns::{DnsServer, Transport},
     fake_ip::FakeIpConfig,
     gateway::{GatewayClient, GatewayConfig},
-    outbound::Direct,
+    outbound::{Direct, Outbounds},
     resolver::ResolverConfig,
     routing::Route,
 };
@@ -17,7 +17,7 @@ use hickory_proto::{
         CNAME, HTTPS, MX, NS, NULL, SOA, SRV, SVCB, TXT,
     },
 };
-use std::{io, net::SocketAddr, time::Duration};
+use std::{cell::RefCell, io, net::SocketAddr, time::Duration};
 use tokio::{net::UdpSocket, time::timeout};
 
 struct Rules {
@@ -73,16 +73,16 @@ fn handler(direct: SocketAddr, tun: SocketAddr) -> TunDnsHandler<Rules> {
         ..Default::default()
     })
     .unwrap();
+    let rules = Rules {
+        direct,
+        gateway,
+        other_gateway,
+        calls: RefCell::default(),
+    };
     TunDnsHandler::new(
-        Rc::new(Rules {
-            direct,
-            gateway,
-            other_gateway,
-            calls: RefCell::default(),
-        }),
-        Rc::new(outbounds),
+        Rc::new(Routing::new(rules, outbounds)),
         resolver(tun),
-        Rc::new(RefCell::new(store)),
+        Rc::new(store),
     )
 }
 
@@ -156,8 +156,8 @@ async fn dual_stack_and_reverse_lookups_share_normalized_keys() {
         assert_eq!(answer.answers[0].data.ip_addr(), Some(ip));
         assert_eq!(answer.answers[0].ttl, 60);
         assert_eq!(
-            handler.fake_ip.borrow_mut().lookup(ip),
-            Some(("example.org", &handler.router.gateway))
+            handler.fake_ip.lookup(ip),
+            Some(("example.org".into(), handler.routing.router.gateway))
         );
         let reverse = exchange(
             &server,
@@ -176,7 +176,7 @@ async fn dual_stack_and_reverse_lookups_share_normalized_keys() {
         assert!(missing.metadata.recursion_available);
     }
     assert_eq!(
-        *handler.router.calls.borrow(),
+        *handler.routing.router.calls.borrow(),
         ["example.org", "example.org"]
     );
 }
@@ -269,7 +269,7 @@ async fn direct_uses_its_resolver_and_proxy_keeps_data_without_glue() {
         assert!(response.answers[0].ttl > 60);
         assert!(response.additionals.is_empty() && response.authorities.is_empty());
     }
-    let calls_before_ptr = h.router.calls.borrow().len();
+    let calls_before_ptr = h.routing.router.calls.borrow().len();
     let response = upstream(
         &h,
         &tun,
@@ -284,7 +284,7 @@ async fn direct_uses_its_resolver_and_proxy_keeps_data_without_glue() {
     )
     .await;
     assert_eq!(response.answers[0].data, RData::PTR(PTR(edge)));
-    assert_eq!(h.router.calls.borrow().len(), calls_before_ptr);
+    assert_eq!(h.routing.router.calls.borrow().len(), calls_before_ptr);
 }
 
 fn binding() -> SVCB {
@@ -347,11 +347,14 @@ async fn shared_cdn_keeps_each_origins_address_and_gateway() {
         ips.push(ip);
     }
     assert_ne!(ips[0], ips[1]);
-    let mut store = h.fake_ip.borrow_mut();
-    assert_eq!(store.lookup(ips[0]), Some(("a.example", &h.router.gateway)));
+    let store = &h.fake_ip;
+    assert_eq!(
+        store.lookup(ips[0]),
+        Some(("a.example".into(), h.routing.router.gateway))
+    );
     assert_eq!(
         store.lookup(ips[1]),
-        Some(("b.example", &h.router.other_gateway))
+        Some(("b.example".into(), h.routing.router.other_gateway))
     );
 }
 
@@ -378,8 +381,8 @@ async fn https_flattens_chain_and_changes_only_the_hints() {
     assert!(result.additionals.is_empty());
     for ip in ["198.18.0.4", "fd00::4"] {
         assert_eq!(
-            h.fake_ip.borrow_mut().lookup(ip.parse().unwrap()),
-            Some(("origin.example", &h.router.gateway))
+            h.fake_ip.lookup(ip.parse().unwrap()),
+            Some(("origin.example".into(), h.routing.router.gateway))
         );
     }
     let original = h.resolver.query(&q).await.unwrap();
@@ -387,7 +390,7 @@ async fn https_flattens_chain_and_changes_only_the_hints() {
         original.answers.last().unwrap().data,
         RData::HTTPS(HTTPS(binding()))
     );
-    assert_eq!(*h.router.calls.borrow(), ["origin.example"]);
+    assert_eq!(*h.routing.router.calls.borrow(), ["origin.example"]);
 }
 
 #[tokio::test]
@@ -465,7 +468,7 @@ async fn https_port_prefix_is_only_used_on_the_wire() {
         .await
         .unwrap();
     assert_eq!(a.answers[0].data, RData::A(ipv4_hint(&r.answers[0])));
-    assert_eq!(*h.router.calls.borrow(), ["b.example", "b.example"]);
+    assert_eq!(*h.routing.router.calls.borrow(), ["b.example", "b.example"]);
     for invalid in ["_x._https.example", "_65536._https.example", "www.example"] {
         assert_eq!(https_host(invalid), invalid);
     }
@@ -502,7 +505,7 @@ async fn escaped_labels_do_not_create_unusable_fake_ips() {
             assert_eq!(r.answers[0].data, data);
         }
     }
-    let mut store = server.handler.fake_ip.borrow_mut();
+    let store = &server.handler.fake_ip;
     for ip in ["198.18.0.4", "fd00::4"] {
         assert!(store.lookup(ip.parse().unwrap()).is_none());
     }

@@ -14,6 +14,8 @@ pub enum Route {
 /// [`std::net::IpAddr`] (`2001:db8::1`). Omit IPv6 brackets and ports.
 ///
 /// A host's route should stay stable for the lifetime of the client.
+/// A policy may cache decisions internally. Release cache borrows before
+/// awaiting a lookup so concurrent requests can still evaluate the policy.
 #[allow(async_fn_in_trait)] // Rules may borrow single-threaded script state.
 pub trait Router {
     type Error: std::error::Error;
@@ -32,7 +34,7 @@ pub(crate) fn normalize_domain(mut domain: String) -> String {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum RouteError<E> {
+pub enum RouteError<E> {
     #[error("host rejected by routing policy")]
     Rejected,
     #[error("routing failed: {0}")]
@@ -41,16 +43,33 @@ pub(crate) enum RouteError<E> {
     UnknownOutbound(OutboundId),
 }
 
-/// Resolve a policy decision once, keeping the ID for subsequent TUN traffic.
-pub(crate) async fn select_outbound<'a, R: Router>(
-    router: &R,
-    outbounds: &'a Outbounds,
-    host: &str,
-) -> Result<(OutboundId, &'a Outbound), RouteError<R::Error>> {
-    let route = router.route(host).await.map_err(RouteError::Evaluation)?;
-    let Route::Via(id) = route else {
-        return Err(RouteError::Rejected);
-    };
-    let outbound = outbounds.get(id).ok_or(RouteError::UnknownOutbound(id))?;
-    Ok((id, outbound))
+/// One policy and its fixed outbound table, shared by all inbounds of one client.
+pub struct Routing<R> {
+    pub(crate) router: R,
+    outbounds: Outbounds,
+}
+
+impl<R: Router> Routing<R> {
+    pub fn new(router: R, outbounds: Outbounds) -> Self {
+        Self { router, outbounds }
+    }
+
+    /// Resolve the policy once. TUN DNS stores the ID alongside the fake IP.
+    pub async fn route(&self, host: &str) -> Result<(OutboundId, &Outbound), RouteError<R::Error>> {
+        let route = self
+            .router
+            .route(host)
+            .await
+            .map_err(RouteError::Evaluation)?;
+        let Route::Via(id) = route else {
+            return Err(RouteError::Rejected);
+        };
+        let outbound = self.outbound(id).ok_or(RouteError::UnknownOutbound(id))?;
+        Ok((id, outbound))
+    }
+
+    /// Look up a previously selected outbound without running the policy again.
+    pub fn outbound(&self, id: OutboundId) -> Option<&Outbound> {
+        self.outbounds.get(id)
+    }
 }

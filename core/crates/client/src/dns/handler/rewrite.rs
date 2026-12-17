@@ -77,9 +77,8 @@ impl<R> TunDnsHandler<R> {
             return nodata(response);
         }
 
-        let mut store = self.fake_ip.borrow_mut();
-        let v4 = needs_v4.then(|| A(store.allocate_ipv4(host, id)));
-        let v6 = needs_v6.then(|| AAAA(store.allocate_ipv6(host, id)));
+        let v4 = needs_v4.then(|| A(self.fake_ip.allocate_ipv4(host, id)));
+        let v6 = needs_v6.then(|| AAAA(self.fake_ip.allocate_ipv6(host, id)));
         for record in &mut response.answers {
             record.ttl = record.ttl.min(self.fake_ttl);
             let (RData::HTTPS(HTTPS(binding)) | RData::SVCB(binding)) = &mut record.data else {

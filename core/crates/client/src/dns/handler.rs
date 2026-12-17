@@ -3,9 +3,9 @@ mod rewrite;
 use super::DnsHandler;
 use crate::{
     fake_ip::FakeIpStore,
-    outbound::{Outbound, OutboundId, Outbounds},
+    outbound::{Outbound, OutboundId},
     resolver::Resolver,
-    routing::{normalize_domain, select_outbound, RouteError, Router},
+    routing::{normalize_domain, RouteError, Router, Routing},
 };
 use hickory_proto::{
     op::{Message, Metadata, Query, ResponseCode},
@@ -15,7 +15,10 @@ use hickory_proto::{
     },
 };
 use ipnet::IpNet;
-use std::{cell::RefCell, rc::Rc};
+use std::{rc::Rc, time::Duration};
+
+// Includes asynchronous routing and any subsequent resolver query.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
 
 // RFC 9460 §9.1. Keep the original question on the wire, but route HTTPS
 // for a non-default port and allocate its hints under the origin host.
@@ -45,10 +48,9 @@ fn can_map_host(host: &str) -> bool {
 /// Routes each question independently. Share the fake IP table with the TUN
 /// driver and keep the same outbound table for the lifetime of the mappings.
 pub struct TunDnsHandler<R> {
-    router: Rc<R>,
-    outbounds: Rc<Outbounds>,
+    routing: Rc<Routing<R>>,
     resolver: Rc<Resolver>,
-    fake_ip: Rc<RefCell<FakeIpStore<OutboundId>>>,
+    fake_ip: Rc<FakeIpStore<OutboundId>>,
     fake_ttl: u32,
 }
 
@@ -56,14 +58,12 @@ impl<R> TunDnsHandler<R> {
     /// The TUN resolver supplies proxy records and ordinary reverse lookups.
     /// Each direct outbound uses its own resolver.
     pub fn new(
-        router: Rc<R>,
-        outbounds: Rc<Outbounds>,
+        routing: Rc<Routing<R>>,
         resolver: Rc<Resolver>,
-        fake_ip: Rc<RefCell<FakeIpStore<OutboundId>>>,
+        fake_ip: Rc<FakeIpStore<OutboundId>>,
     ) -> Self {
         Self {
-            router,
-            outbounds,
+            routing,
             resolver,
             fake_ip,
             fake_ttl: 60,
@@ -94,8 +94,7 @@ impl<R> TunDnsHandler<R> {
     // Only complete reverse names identify a host. A partial ARPA prefix
     // must never match the address obtained by padding the remaining bits.
     fn fake_ptr(&self, network: IpNet) -> Result<Option<RData>, ResponseCode> {
-        let mut store = self.fake_ip.borrow_mut();
-        let (v4, v6) = store.networks();
+        let (v4, v6) = self.fake_ip.networks();
         let ip = match network {
             IpNet::V4(net) if net.prefix_len() == 32 && v4.contains(&net.addr()) => {
                 net.addr().into()
@@ -105,7 +104,7 @@ impl<R> TunDnsHandler<R> {
             }
             _ => return Ok(None),
         };
-        let (domain, _) = store.lookup(ip).ok_or(ResponseCode::NXDomain)?;
+        let (domain, _) = self.fake_ip.lookup(ip).ok_or(ResponseCode::NXDomain)?;
         let mut target = Name::from_ascii(domain).map_err(|_| ResponseCode::ServFail)?;
         target.set_fqdn(true);
         Ok(Some(RData::PTR(PTR(target))))
@@ -121,11 +120,11 @@ impl<R> TunDnsHandler<R> {
         let data = match question.query_type() {
             RecordType::A | RecordType::AAAA if !can_map_host(host) => None,
             RecordType::A => {
-                let ip = self.fake_ip.borrow_mut().allocate_ipv4(host, id);
+                let ip = self.fake_ip.allocate_ipv4(host, id);
                 Some(RData::A(A(ip)))
             }
             RecordType::AAAA => {
-                let ip = self.fake_ip.borrow_mut().allocate_ipv6(host, id);
+                let ip = self.fake_ip.allocate_ipv6(host, id);
                 Some(RData::AAAA(AAAA(ip)))
             }
             RecordType::ANY => None,
@@ -143,6 +142,14 @@ impl<R: Router> DnsHandler for TunDnsHandler<R> {
     const RECURSION_AVAILABLE: bool = true;
 
     async fn handle(&self, request: &Message) -> Result<Message, ResponseCode> {
+        tokio::time::timeout(QUERY_TIMEOUT, self.resolve_question(request))
+            .await
+            .unwrap_or(Err(ResponseCode::ServFail))
+    }
+}
+
+impl<R: Router> TunDnsHandler<R> {
+    async fn resolve_question(&self, request: &Message) -> Result<Message, ResponseCode> {
         let [question] = request.queries.as_slice() else {
             return Err(ResponseCode::FormErr);
         };
@@ -170,12 +177,10 @@ impl<R: Router> DnsHandler for TunDnsHandler<R> {
             RecordType::HTTPS => https_host(&domain),
             _ => &domain,
         };
-        let (id, outbound) = select_outbound(self.router.as_ref(), &self.outbounds, host)
-            .await
-            .map_err(|e| match e {
-                RouteError::Rejected => ResponseCode::Refused,
-                _ => ResponseCode::ServFail,
-            })?;
+        let (id, outbound) = self.routing.route(host).await.map_err(|e| match e {
+            RouteError::Rejected => ResponseCode::Refused,
+            _ => ResponseCode::ServFail,
+        })?;
         match outbound {
             Outbound::Direct(direct) => query(&direct.resolver, request).await,
             Outbound::Gateway(_) => self.proxy_query(request, question, host, id).await,

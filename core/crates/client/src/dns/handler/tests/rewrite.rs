@@ -12,7 +12,12 @@ fn rewrite_svcb(h: &TunDnsHandler<Rules>, answers: Vec<Record>) -> Message {
     response.add_authority(record("example.", 300, RData::NS(NS(name("ns.example.")))));
     response.add_additional(record(ORIGIN, 300, address()));
     let question = Query::query(name(ORIGIN), RecordType::SVCB);
-    h.rewrite_proxy_response(&mut response, &question, "origin.example", h.router.gateway);
+    h.rewrite_proxy_response(
+        &mut response,
+        &question,
+        "origin.example",
+        h.routing.router.gateway,
+    );
     assert!(!response.metadata.authentic_data);
     assert!(response.additionals.is_empty());
     assert_eq!(response.metadata.response_code, ResponseCode::NoError);
@@ -46,10 +51,7 @@ fn broken_chains_or_mixed_targets_return_nodata_before_allocating() {
         assert!(response.answers.is_empty(), "{case}");
         assert!(response.authorities.is_empty(), "{case}");
         for ip in ["198.18.0.4", "fd00::4"] {
-            assert!(
-                h.fake_ip.borrow_mut().lookup(ip.parse().unwrap()).is_none(),
-                "{case}"
-            );
+            assert!(h.fake_ip.lookup(ip.parse().unwrap()).is_none(), "{case}");
         }
     }
 }
@@ -64,11 +66,11 @@ fn svcb_keeps_absent_hints_and_caps_ttl_only_for_synthetic_addresses() {
     let v4 = binding_with_hints(vec![A::new(192, 0, 2, 1)], vec![]);
     let result = rewrite_svcb(&h, vec![record(ORIGIN, 180, RData::SVCB(v4))]);
     assert_eq!(result.answers[0].ttl, 12);
-    let mut store = h.fake_ip.borrow_mut();
+    let store = &h.fake_ip;
     assert!(store.lookup("fd00::4".parse().unwrap()).is_none());
     assert_eq!(
         store.lookup("198.18.0.4".parse().unwrap()),
-        Some(("origin.example", &h.router.gateway))
+        Some(("origin.example".into(), h.routing.router.gateway))
     );
 }
 
@@ -109,7 +111,12 @@ fn service_binding_errors_keep_the_upstream_code() {
         let question = Query::query(name(ORIGIN), ty);
         for code in [ResponseCode::ServFail, ResponseCode::Refused] {
             let mut response = Message::error_msg(7, OpCode::Query, code);
-            h.rewrite_proxy_response(&mut response, &question, "origin.example", h.router.gateway);
+            h.rewrite_proxy_response(
+                &mut response,
+                &question,
+                "origin.example",
+                h.routing.router.gateway,
+            );
             assert_eq!(response.metadata.response_code, code);
             assert!(response.answers.is_empty());
         }

@@ -5,8 +5,10 @@
 use indexmap::IndexMap;
 use ipnet::{Ipv4Net, Ipv6Net};
 use std::{
+    cell::RefCell,
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    sync::Arc,
 };
 
 // Offset zero is the network address.
@@ -40,8 +42,8 @@ impl Default for FakeIpConfig {
 pub struct FakeIpStore<T> {
     ipv4_network: Ipv4Net,
     ipv6_network: Ipv6Net,
-    ipv4: DomainPool<T>,
-    ipv6: DomainPool<T>,
+    ipv4: RefCell<DomainPool<T>>,
+    ipv6: RefCell<DomainPool<T>>,
 }
 
 impl<T> FakeIpStore<T> {
@@ -72,8 +74,8 @@ impl<T> FakeIpStore<T> {
         Ok(Self {
             ipv4_network: ipv4,
             ipv6_network: ipv6,
-            ipv4: DomainPool::new(config.capacity),
-            ipv6: DomainPool::new(config.capacity),
+            ipv4: RefCell::new(DomainPool::new(config.capacity)),
+            ipv6: RefCell::new(DomainPool::new(config.capacity)),
         })
     }
 
@@ -101,38 +103,44 @@ impl<T> FakeIpStore<T> {
         )
     }
 
-    pub fn allocate_ipv4(&mut self, domain: &str, value: T) -> Ipv4Addr {
-        let index = self.ipv4.allocate(domain, value);
+    pub fn allocate_ipv4(&self, domain: &str, value: T) -> Ipv4Addr {
+        let index = self.ipv4.borrow_mut().allocate(domain, value);
         self.addresses_at(FIRST_OFFSET + index).0
     }
 
-    pub fn allocate_ipv6(&mut self, domain: &str, value: T) -> Ipv6Addr {
-        let index = self.ipv6.allocate(domain, value);
+    pub fn allocate_ipv6(&self, domain: &str, value: T) -> Ipv6Addr {
+        let index = self.ipv6.borrow_mut().allocate(domain, value);
         self.addresses_at(FIRST_OFFSET + index).1
     }
 
     /// Both allocation and reverse lookup give the mapping a second chance.
-    pub fn lookup(&mut self, ip: IpAddr) -> Option<(&str, &T)> {
+    /// The result stays valid even if DNS reuses the slot during an async dial.
+    pub fn lookup(&self, ip: IpAddr) -> Option<(Arc<str>, T)>
+    where
+        T: Clone,
+    {
         let (pool, offset) = match ip {
             IpAddr::V4(addr) => (
-                &mut self.ipv4,
+                &self.ipv4,
                 u32::from(addr).checked_sub(self.ipv4_network.addr().into())? as usize,
             ),
             IpAddr::V6(addr) => (
-                &mut self.ipv6,
+                &self.ipv6,
                 usize::try_from(u128::from(addr).checked_sub(self.ipv6_network.addr().into())?)
                     .ok()?,
             ),
         };
         let index = offset.checked_sub(FIRST_OFFSET)?;
+        let mut pool = pool.borrow_mut();
         let (domain, value) = pool.domains.get_index(index)?;
+        let mapping = (domain.clone(), value.clone());
         pool.accessed[index] = true;
-        Some((domain, value))
+        Some(mapping)
     }
 }
 
 struct DomainPool<T> {
-    domains: IndexMap<Box<str>, T>,
+    domains: IndexMap<Arc<str>, T>,
     accessed: Box<[bool]>,
     cursor: usize,
 }
