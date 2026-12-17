@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   check_rust:
     strategy:
@@ -24,3 +27,97 @@ jobs:
         run: cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
       - name: cargo test
         run: cargo test --workspace --locked -- --include-ignored
+
+  build_gateway:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            package: linux-amd64-musl.tar.gz
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            package: linux-arm64-musl.tar.gz
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            package: darwin-amd64.tar.gz
+          - os: macos-15
+            target: aarch64-apple-darwin
+            package: darwin-arm64.tar.gz
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+            package: windows-amd64.zip
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            package: windows-arm64.zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build and verify Gateway archive
+        shell: bash
+        run: bash .github/scripts/build-gateway.sh ${{ matrix.target }} ${{ matrix.package }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gateway-${{ matrix.target }}
+          path: dist/dandelion-gateway-${{ matrix.package }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+
+  publish_edge:
+    needs: [check_rust, build_gateway]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-edge
+      queue: max
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: gateway-*
+          merge-multiple: true
+          path: dist
+      - name: Update edge pre-release
+        working-directory: dist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          main=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
+          if [[ $main != "$GITHUB_SHA" ]]; then
+            echo "Skipping outdated build $GITHUB_SHA"
+            exit 0
+          fi
+
+          shopt -s nullglob
+          packages=(dandelion-gateway-*.tar.gz dandelion-gateway-*.zip)
+          [[ ${#packages[@]} == 6 ]] || { echo "Expected six Gateway packages"; exit 1; }
+          sha256sum "${packages[@]}" > SHA256SUMS
+
+          options=(--prerelease --latest=false --target "$GITHUB_SHA"
+                   --title "Dandelion Edge" --notes "Built from main at $GITHUB_SHA.")
+          if gh release view edge >/dev/null; then
+            gh release upload edge --clobber "${packages[@]}"
+            gh release upload edge --clobber SHA256SUMS
+            gh release edit edge --draft=false "${options[@]}"
+          else
+            gh release create edge "${options[@]}" "${packages[@]}" SHA256SUMS
+          fi
+          # --target only takes effect when GitHub creates a new tag.
+          gh api --silent --method PATCH "repos/$GH_REPO/git/refs/tags/edge" -f sha="$GITHUB_SHA" -F force=true

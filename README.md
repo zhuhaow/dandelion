@@ -21,6 +21,18 @@ changes.
 
 ## Gateway
 
+[Download the edge pre-release](https://github.com/zhuhaow/dandelion/releases/tag/edge)
+for Linux (static musl), macOS or Windows. Choose `amd64` for Intel/AMD or
+`arm64` for ARM64, including Apple Silicon. Each archive contains the executable,
+`gateway.example.toml` and `LICENCE`. Linux hosts need system CA certificates
+for ACME and HTTPS upstreams. The macOS and Windows downloads are unsigned.
+
+CI updates `edge` in place after the checks and all six builds succeed on
+`main`. Verify your download against `SHA256SUMS` from the same build.
+Run `dandelion-gateway --version` to see the source commit in an edge build.
+
+### Build from source
+
 Run these commands from the repository root with stable Rust. On macOS,
 building the client also requires Xcode and libclang.
 
@@ -28,9 +40,12 @@ building the client also requires Xcode and libclang.
 cargo build --locked --release -p dandelion-gateway
 ```
 
+### Configuration
+
 Copy the [example configuration](apps/gateway/gateway.example.toml) to a private
 file. Set a unique token for each user and configure ACME or a certificate and
 private key. Relative paths resolve from the configuration file's directory.
+For a downloaded archive, use the extracted executable in the commands below.
 
 ```sh
 target/release/dandelion-gateway --check -c /path/to/gateway.toml
