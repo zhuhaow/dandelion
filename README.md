@@ -89,12 +89,67 @@ docker run -d --name dandelion-gateway --restart unless-stopped \
 For manual TLS, put the certificate and key in `config/`, use relative paths
 in the manual `[tls]` section and omit the `data/` mount.
 
+### Snap
+
+Install the `edge` channel on an amd64 or arm64 Linux host with snapd.
+For a private listing, first run `sudo snap login` with an account that has
+access. The first install creates a private configuration file and leaves
+the service disabled. Set a token and TLS domain before starting it.
+
+```sh
+sudo snap install dandelion-gateway --edge
+sudoedit /var/snap/dandelion-gateway/common/gateway.toml
+sudo dandelion-gateway --check
+sudo snap start --enable dandelion-gateway
+```
+
+The gateway listens directly on TCP and UDP port 443 by default. Both the
+Snap command and service use `/var/snap/dandelion-gateway/common/gateway.toml`
+without a separate `-c` argument. This directory also holds the default ACME
+cache across revisions. For manual TLS, put the certificate and key there,
+restrict the private key to mode `0600` and use relative paths.
+Snap updates restart the service and interrupt active connections.
+After a rollback, check `snap services dandelion-gateway` and run the start
+command again if the service is disabled.
+
+```sh
+sudo snap restart dandelion-gateway  # apply configuration changes
+sudo snap logs -f dandelion-gateway
+```
+
 ## Development
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
 cargo test --workspace --locked -- --include-ignored
+```
+
+To package both Linux musl archives built from the current commit, put them
+in `dist/` and run the following with `snap` and `squashfs-tools` installed.
+
+```sh
+GITHUB_SHA=$(git rev-parse HEAD) bash .github/scripts/build-snap.sh
+```
+
+CI builds both snaps after checks and builds pass on `main`. Without the
+`SNAPCRAFT_STORE_CREDENTIALS` Actions secret, CI skips the upload.
+
+To enable publishing, register `dandelion-gateway` once with the Snap Store
+publisher account (`snapcraft login`, then `snapcraft register dandelion-gateway`).
+From this repository, use [Snapcraft export-login](https://ubuntu.com/docs/snapcraft/9/reference/commands/export-login/)
+and the authenticated GitHub CLI to create or rotate the secret. The credential
+covers all channels for this snap. CI publishes only to `edge`.
+
+```sh
+(
+  set -e
+  dir=$(mktemp -d)
+  trap 'rm -f "$dir/login" && rmdir "$dir"' EXIT
+  snapcraft export-login "$dir/login" --snaps=dandelion-gateway \
+    --acls=package_access,package_push,package_release
+  gh secret set SNAPCRAFT_STORE_CREDENTIALS < "$dir/login"
+)
 ```
 
 The previous Rune-based client and its packaging are archived on

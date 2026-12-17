@@ -1,0 +1,21 @@
+name: dandelion-gateway
+version: "edge.@COMMIT@"
+summary: Dandelion gateway for TCP and UDP traffic
+description: |
+  Proxy TCP streams and UDP datagrams over HTTP/3 or HTTP/2, with automatic
+  TLS certificates and an optional HTTPS reverse proxy.
+license: MIT
+base: core24
+grade: devel
+confinement: strict
+architectures: ["@ARCH@"]
+
+apps:
+  dandelion-gateway:
+    command: dandelion-gateway --config $SNAP_COMMON/gateway.toml
+    plugs: [network, network-bind]
+  server:
+    command: dandelion-gateway --config $SNAP_COMMON/gateway.toml
+    daemon: simple
+    install-mode: disable
+    plugs: [network, network-bind]

@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+
+config="$SNAP_COMMON/gateway.toml"
+if [ ! -e "$config" ] && [ ! -L "$config" ]; then
+    umask 077
+    cat "$SNAP/gateway.example.toml" > "$config"
+fi

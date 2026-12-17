@@ -166,3 +166,45 @@ jobs:
             --annotation "index:org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA" \
             --file apps/gateway/Dockerfile dist
+
+  publish_snap:
+    needs: [check_rust, build_gateway]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: publish-gateway-snap
+      queue: max
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: gateway-*-unknown-linux-musl
+          merge-multiple: true
+          path: dist
+      - name: Pack Gateway snaps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y snapd squashfs-tools
+          bash .github/scripts/build-snap.sh
+      - name: Publish Gateway snaps to edge
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+        run: |
+          if [[ -z $SNAPCRAFT_STORE_CREDENTIALS ]]; then
+            echo "Skipping Snap Store upload without SNAPCRAFT_STORE_CREDENTIALS"
+            exit 0
+          fi
+          main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ $main != "$GITHUB_SHA" ]]; then
+            echo "Skipping outdated build $GITHUB_SHA"
+            exit 0
+          fi
+
+          sudo snap install snapcraft --classic
+          for arch in amd64 arm64; do
+            /snap/bin/snapcraft upload "dist/dandelion-gateway_$arch.snap" --release=edge
+          done
