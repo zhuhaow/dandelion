@@ -297,6 +297,23 @@ fn poll_handshake_read<S: AsyncRead + Unpin>(
         return Poll::Ready(Ok(()));
     }
 
+    std::task::ready!(poll_handshake(stream, state, cx))?;
+    if let ReadHandshake::Ready(buffered) = state {
+        if !buffered.is_empty() {
+            let to_copy = buffered.len().min(buf.remaining());
+            buf.put_slice(&buffered[..to_copy]);
+            buffered.advance(to_copy);
+            return Poll::Ready(Ok(()));
+        }
+    }
+    Pin::new(stream).poll_read(cx, buf)
+}
+
+fn poll_handshake<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    state: &mut ReadHandshake,
+    cx: &mut Context<'_>,
+) -> Poll<io::Result<()>> {
     loop {
         match state {
             ReadHandshake::Failed => {
@@ -305,15 +322,7 @@ fn poll_handshake_read<S: AsyncRead + Unpin>(
                     "TCP proxy handshake failed",
                 )));
             }
-            ReadHandshake::Ready(buffered) => {
-                if !buffered.is_empty() {
-                    let to_copy = buffered.len().min(buf.remaining());
-                    buf.put_slice(&buffered[..to_copy]);
-                    buffered.advance(to_copy);
-                    return Poll::Ready(Ok(()));
-                }
-                return Pin::new(&mut *stream).poll_read(cx, buf);
-            }
+            ReadHandshake::Ready(_) => return Poll::Ready(Ok(())),
             ReadHandshake::Pending(handshake_buf) => {
                 match try_decode_client_connect_resp(handshake_buf) {
                     Ok(Some(trailing)) => {
@@ -360,6 +369,20 @@ pub struct ProxyStream {
 }
 
 impl ProxyStream {
+    /// Wait for the gateway's dial result without consuming application data.
+    /// Explicit proxies need this before acknowledging CONNECT. Other callers
+    /// can still write immediately and let the first read check the result.
+    pub async fn wait_connected(&mut self) -> io::Result<()> {
+        let pending = matches!(self.read_state, ReadHandshake::Pending(_));
+        let result =
+            std::future::poll_fn(|cx| poll_handshake(&mut self.inner, &mut self.read_state, cx))
+                .await;
+        if pending && result.is_err() {
+            self.inner.close_write();
+        }
+        result
+    }
+
     pub(crate) fn new_client_h2(inner: h2::H2ProxyStream) -> Self {
         Self {
             inner: ProxyStreamInner::H2(inner),
