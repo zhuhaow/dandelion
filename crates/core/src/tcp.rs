@@ -224,21 +224,26 @@ mod tests {
 
     #[tokio::test]
     async fn happy_eyeballs_stagger_timer_starts_concurrent_fallback_and_reports_error() {
-        // Test that when all candidates fail, an error is returned cleanly.
-        let dead1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr1 = dead1.local_addr().unwrap();
-        drop(dead1);
-        let dead2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr2 = dead2.local_addr().unwrap();
-        drop(dead2);
+        let first = "[::1]:443".parse().unwrap();
+        let second = "127.0.0.1:443".parse().unwrap();
+        let delay = Duration::from_millis(10);
+        let start = tokio::time::Instant::now();
+        let fallback_started = &tokio::sync::Notify::new();
+        let connect = |addr| async move {
+            if addr == first {
+                // Only the stagger timer can start the fallback while this attempt is pending.
+                fallback_started.notified().await;
+                Err(io::ErrorKind::ConnectionRefused.into())
+            } else {
+                assert!(start.elapsed() >= delay);
+                fallback_started.notify_one();
+                Err(io::ErrorKind::AddrNotAvailable.into())
+            }
+        };
 
         let err = tokio::time::timeout(
             Duration::from_secs(2),
-            race(
-                vec![addr1, addr2],
-                Duration::from_millis(10),
-                TcpStream::connect,
-            ),
+            race(vec![first, second], delay, connect),
         )
         .await
         .expect("timed out waiting for failed candidates")
