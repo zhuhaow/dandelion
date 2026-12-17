@@ -526,7 +526,7 @@ mod tests {
         let m1 = test_udp_message(1, 0, 0x11);
         let m2 = UdpMessage::new(
             2,
-            TargetAddr::Domain("udp.example.com".to_owned()),
+            TargetAddr::Domain("udp.example.com".into()),
             443,
             Bytes::from(vec![0x22; 100]),
         );

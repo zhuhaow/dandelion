@@ -443,6 +443,9 @@ impl SessionDomains {
         }
     }
 
+    // A shared UDP socket only identifies the peer by IP and port. If
+    // multiple domains resolve to that peer, the last successful send wins,
+    // including for replies to earlier datagrams that arrive later.
     fn record_reverse(&mut self, target: SocketAddr, domain: &Arc<str>) {
         if let Some(existing) = self.reverse.get(&target) {
             if existing.as_ref() == domain.as_ref() {
@@ -460,12 +463,12 @@ struct PendingPacket {
 }
 
 struct DnsResolution {
-    domain: String,
+    domain: Arc<str>,
     allowed_ips: Option<Vec<IpAddr>>,
 }
 
 async fn resolve_domain_ips(
-    domain: String,
+    domain: Arc<str>,
     policy: OutboundPolicy,
     resolver: Arc<dyn DnsResolver>,
     dns_timeout: Duration,
@@ -505,7 +508,7 @@ struct UdpDomainProxy {
     dns_timeout: Duration,
     nat: IpNatTable,
     session_domains: HashMap<u32, SessionDomains>,
-    pending_dns: HashMap<String, Vec<PendingPacket>>,
+    pending_dns: HashMap<Arc<str>, Vec<PendingPacket>>,
     dns_tasks: JoinSet<DnsResolution>,
 }
 
@@ -566,7 +569,7 @@ impl UdpDomainProxy {
             if sent {
                 match msg.addr {
                     TargetAddr::Domain(lit) => {
-                        self.record_mapping(msg.session_id, target, Arc::from(lit), false);
+                        self.record_mapping(msg.session_id, target, lit, false);
                     }
                     TargetAddr::Ipv4(_) | TargetAddr::Ipv6(_) => {
                         if let Some(domains) = self.session_domains.get_mut(&msg.session_id) {
@@ -584,7 +587,7 @@ impl UdpDomainProxy {
 
         let cached = self.session_domains.get_mut(&msg.session_id).and_then(|d| {
             d.forward
-                .get_key_value(domain.as_str())
+                .get_key_value(domain.as_ref())
                 .map(|(k, &ip)| (k.clone(), ip))
         });
         if let Some((domain_arc, ip)) = cached {
@@ -636,12 +639,11 @@ impl UdpDomainProxy {
             return;
         };
 
-        let domain_arc: Arc<str> = Arc::from(res.domain);
         for pkt in packets {
             let cached_ip = self
                 .session_domains
                 .get_mut(&pkt.session_id)
-                .and_then(|d| d.forward.get(domain_arc.as_ref()).copied());
+                .and_then(|d| d.forward.get(&res.domain).copied());
 
             let (chosen_ip, removed) = if let Some(ip) = cached_ip {
                 let target = SocketAddr::new(ip, pkt.port);
@@ -658,7 +660,7 @@ impl UdpDomainProxy {
                 self.record_mapping(
                     pkt.session_id,
                     SocketAddr::new(ip, pkt.port),
-                    domain_arc.clone(),
+                    res.domain.clone(),
                     cached_ip.is_none() || removed == Some(pkt.session_id),
                 );
             }
@@ -673,7 +675,8 @@ impl UdpDomainProxy {
             .session_domains
             .get_mut(&reply.session_id)
             .and_then(|d| d.reverse.get(&reply.peer))
-            .map(|domain| TargetAddr::Domain(domain.to_string()))
+            .cloned()
+            .map(TargetAddr::Domain)
             .unwrap_or_else(|| ip_to_target_addr(reply.peer.ip()));
 
         Some(UdpMessage::new(
@@ -953,10 +956,11 @@ mod tests {
             UdpProxyConfig::default(),
         );
 
+        let domain: Arc<str> = "dns.test".into();
         for payload in [b"a".as_slice(), b"b", b"c"] {
             h.proxy.handle_client_msg(UdpMessage::new(
                 9,
-                TargetAddr::Domain("dns.test".to_owned()),
+                TargetAddr::Domain(domain.clone()),
                 echo.port(),
                 Bytes::copy_from_slice(payload),
             ));
@@ -969,21 +973,62 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         for reply in &replies {
             assert_eq!(reply.session_id, 9);
-            assert_eq!(reply.addr, TargetAddr::Domain("dns.test".to_owned()));
+            assert!(matches!(&reply.addr, TargetAddr::Domain(name) if Arc::ptr_eq(name, &domain)));
             assert_eq!(reply.port, echo.port());
         }
 
         // Subsequent send hits pinned session IP without invoking resolver again.
         h.proxy.handle_client_msg(UdpMessage::new(
             9,
-            TargetAddr::Domain("dns.test".to_owned()),
+            TargetAddr::Domain("dns.test".into()),
             echo.port(),
             Bytes::from_static(b"pinned"),
         ));
         let pinned_reply = h.recv_inbound().await;
         assert_eq!(pinned_reply.payload, Bytes::from_static(b"pinned"));
-        assert_eq!(pinned_reply.addr, TargetAddr::Domain("dns.test".to_owned()));
+        assert_eq!(pinned_reply.addr, TargetAddr::Domain("dns.test".into()));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn same_udp_peer_uses_last_domain_even_for_a_delayed_reply() {
+        let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = peer.local_addr().unwrap().port();
+        let resolver = Arc::new(CountingResolver {
+            records: ["a.test", "b.test"]
+                .into_iter()
+                .map(|name| (name.to_owned(), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]))
+                .collect(),
+            calls: Arc::new(AtomicUsize::new(0)),
+            delay: Duration::ZERO,
+        });
+        let mut h = Harness::new(
+            OutboundPolicy::AllowAll,
+            resolver,
+            UdpProxyConfig::default(),
+        );
+        let mut source = None;
+        for name in ["a.test", "b.test"] {
+            h.proxy.handle_client_msg(UdpMessage::new(
+                5,
+                TargetAddr::Domain(name.into()),
+                port,
+                Bytes::from_static(name.as_bytes()),
+            ));
+            h.wait_dns_drained().await;
+            let mut buf = [0; 16];
+            let (n, addr) = tokio::time::timeout(Duration::from_secs(2), peer.recv_from(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(&buf[..n], name.as_bytes());
+            assert_eq!(*source.get_or_insert(addr), addr);
+        }
+        peer.send_to(b"reply to a", source.unwrap()).await.unwrap();
+        let reply = h.recv_inbound().await;
+        assert_eq!(reply.addr, TargetAddr::Domain("b.test".into()));
+        assert_eq!(reply.port, port);
+        assert_eq!(&reply.payload[..], b"reply to a");
     }
 
     #[tokio::test]
@@ -1012,7 +1057,7 @@ mod tests {
         // Mix a.test:p1, raw 127.0.0.1:p2, and b.test:p3 on the same session (all sharing IP).
         h.proxy.handle_client_msg(UdpMessage::new(
             5,
-            TargetAddr::Domain("a.test".to_owned()),
+            TargetAddr::Domain("a.test".into()),
             echo1.port(),
             Bytes::from_static(b"dom-a"),
         ));
@@ -1024,7 +1069,7 @@ mod tests {
         ));
         h.proxy.handle_client_msg(UdpMessage::new(
             5,
-            TargetAddr::Domain("b.test".to_owned()),
+            TargetAddr::Domain("b.test".into()),
             echo3.port(),
             Bytes::from_static(b"dom-b"),
         ));
@@ -1037,7 +1082,7 @@ mod tests {
         assert_eq!(
             got.get(&echo1.port()),
             Some(&(
-                TargetAddr::Domain("a.test".to_owned()),
+                TargetAddr::Domain("a.test".into()),
                 Bytes::from_static(b"dom-a")
             ))
         );
@@ -1051,7 +1096,7 @@ mod tests {
         assert_eq!(
             got.get(&echo3.port()),
             Some(&(
-                TargetAddr::Domain("b.test".to_owned()),
+                TargetAddr::Domain("b.test".into()),
                 Bytes::from_static(b"dom-b")
             ))
         );
@@ -1060,12 +1105,12 @@ mod tests {
         // Sending a.test on another port reuses pinned IP without extra DNS lookup.
         h.proxy.handle_client_msg(UdpMessage::new(
             5,
-            TargetAddr::Domain("a.test".to_owned()),
+            TargetAddr::Domain("a.test".into()),
             echo4.port(),
             Bytes::from_static(b"dom-a-p4"),
         ));
         let r4 = h.recv_inbound().await;
-        assert_eq!(r4.addr, TargetAddr::Domain("a.test".to_owned()));
+        assert_eq!(r4.addr, TargetAddr::Domain("a.test".into()));
         assert_eq!(r4.port, echo4.port());
         assert_eq!(calls.load(Ordering::SeqCst), 2);
 
@@ -1083,12 +1128,12 @@ mod tests {
 
         h.proxy.handle_client_msg(UdpMessage::new(
             5,
-            TargetAddr::Domain("a.test".to_owned()),
+            TargetAddr::Domain("a.test".into()),
             echo4.port(),
             Bytes::from_static(b"still-dom-a"),
         ));
         let r4_again = h.recv_inbound().await;
-        assert_eq!(r4_again.addr, TargetAddr::Domain("a.test".to_owned()));
+        assert_eq!(r4_again.addr, TargetAddr::Domain("a.test".into()));
         assert_eq!(r4_again.port, echo4.port());
     }
 
@@ -1109,7 +1154,7 @@ mod tests {
         // Queue a slow failing domain on session 1, then immediately send direct IP on session 1.
         h.proxy.handle_client_msg(UdpMessage::new(
             1,
-            TargetAddr::Domain("slow-nxdomain.test".to_owned()),
+            TargetAddr::Domain("slow-nxdomain.test".into()),
             echo.port(),
             Bytes::from_static(b"doomed"),
         ));
@@ -1179,7 +1224,7 @@ mod tests {
 
         h.proxy.handle_client_msg(UdpMessage::new(
             20,
-            TargetAddr::Domain("nxdomain.test".to_owned()),
+            TargetAddr::Domain("nxdomain.test".into()),
             echo2.port(),
             Bytes::from_static(b"b-fail"),
         ));
@@ -1190,7 +1235,7 @@ mod tests {
         // Session B created via domain, then kept idle while A is refreshed before 80ms.
         h.proxy.handle_client_msg(UdpMessage::new(
             20,
-            TargetAddr::Domain("b.test".to_owned()),
+            TargetAddr::Domain("b.test".into()),
             echo2.port(),
             Bytes::from_static(b"b-live"),
         ));
@@ -1271,7 +1316,7 @@ mod tests {
         // DNS rebinding to loopback drops pending packets without inserting a NAT session.
         h.proxy.handle_client_msg(UdpMessage::new(
             2,
-            TargetAddr::Domain("rebind.test".to_owned()),
+            TargetAddr::Domain("rebind.test".into()),
             53,
             Bytes::from_static(b"rebind"),
         ));
@@ -1288,7 +1333,7 @@ mod tests {
 
         h2.proxy.handle_client_msg(UdpMessage::new(
             10,
-            TargetAddr::Domain("ok.test".to_owned()),
+            TargetAddr::Domain("ok.test".into()),
             echo.port(),
             Bytes::from_static(b"udp10"),
         ));
@@ -1395,7 +1440,7 @@ mod tests {
         // First lookup times out and drops only the pending domain packets.
         h.proxy.handle_client_msg(UdpMessage::new(
             1,
-            TargetAddr::Domain("timeout.test".to_owned()),
+            TargetAddr::Domain("timeout.test".into()),
             echo.port(),
             Bytes::from_static(b"first"),
         ));
@@ -1405,12 +1450,12 @@ mod tests {
         // Second lookup succeeds cleanly.
         h.proxy.handle_client_msg(UdpMessage::new(
             1,
-            TargetAddr::Domain("timeout.test".to_owned()),
+            TargetAddr::Domain("timeout.test".into()),
             echo.port(),
             Bytes::from_static(b"second"),
         ));
         let reply = h.recv_inbound().await;
         assert_eq!(reply.payload, Bytes::from_static(b"second"));
-        assert_eq!(reply.addr, TargetAddr::Domain("timeout.test".to_owned()));
+        assert_eq!(reply.addr, TargetAddr::Domain("timeout.test".into()));
     }
 }

@@ -234,7 +234,7 @@ async fn direct_tcp_without_pre_auth_identifies_multiple_users_and_optional_auth
     .unwrap();
 
     let mut s_alice = alice
-        .open_tcp(TargetAddr::Domain("example.com".to_owned()), 443)
+        .open_tcp(TargetAddr::Domain("example.com".into()), 443)
         .await
         .unwrap();
     s_alice.shutdown().await.unwrap();
@@ -258,7 +258,7 @@ async fn direct_tcp_without_pre_auth_identifies_multiple_users_and_optional_auth
         vec![
             (
                 "alice".to_owned(),
-                TargetAddr::Domain("example.com".to_owned()),
+                TargetAddr::Domain("example.com".into()),
                 443
             ),
             (
@@ -288,7 +288,7 @@ async fn probes_and_unauthenticated_requests_return_404_decoy() {
     .unwrap();
 
     let mut bad_tcp = bad_sess
-        .open_tcp(TargetAddr::Domain("example.com".to_owned()), 443)
+        .open_tcp(TargetAddr::Domain("example.com".into()), 443)
         .await
         .unwrap();
     let mut tmp = [0u8; 32];
@@ -426,7 +426,10 @@ async fn tcp_proxy_optimistic_0rtt_rejection_concurrent_echo_backpressure_and_ha
         let sess = session.clone();
         joins.push(tokio::spawn(async move {
             let stream: ProxyStream = sess
-                .open_tcp(TargetAddr::Domain(format!("s{idx}.example.com")), 443)
+                .open_tcp(
+                    TargetAddr::Domain(format!("s{idx}.example.com").into()),
+                    443,
+                )
                 .await
                 .unwrap();
             let (mut reader, mut writer) = tokio::io::split(stream);
@@ -463,7 +466,7 @@ async fn tcp_handshake_with_coalesced_payload_exceeding_max_handshake() {
     let coalesced_payload = vec![0x5a; 4096];
     let mut req_buf = BytesMut::new();
     TcpConnectReq::new(
-        TargetAddr::Domain("coalesced.example".to_owned()),
+        TargetAddr::Domain("coalesced.example".into()),
         443,
         Bytes::new(),
     )
@@ -517,7 +520,7 @@ async fn udp_proxy_bidirectional_messages_and_duplicate_rejected() {
         ),
         UdpMessage::new(
             2,
-            TargetAddr::Domain("quic.example.org".to_owned()),
+            TargetAddr::Domain("quic.example.org".into()),
             443,
             Bytes::from(vec![0x22; 1280]),
         ),
@@ -628,7 +631,7 @@ async fn udp_sender_validates_tail_drops_and_counts_when_full() {
     assert_eq!(
         sender.try_send(UdpMessage::new(
             1,
-            TargetAddr::Domain(String::new()),
+            TargetAddr::Domain("".into()),
             53,
             Bytes::new(),
         )),
@@ -772,7 +775,7 @@ async fn acme_tls_alpn_terminates_cleanly_while_h2_traffic_works() {
     .await
     .unwrap();
     let mut stream = alice
-        .open_tcp(TargetAddr::Domain("example.com".to_owned()), 443)
+        .open_tcp(TargetAddr::Domain("example.com".into()), 443)
         .await
         .unwrap();
     stream.shutdown().await.unwrap();

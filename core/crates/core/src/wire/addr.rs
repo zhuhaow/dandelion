@@ -1,6 +1,9 @@
 use super::{WireError, MAX_DOMAIN_LEN};
 use bytes::{BufMut, BytesMut};
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::{
+    net::{Ipv4Addr, Ipv6Addr},
+    sync::Arc,
+};
 
 pub(crate) const ADDR_TYPE_IPV4: u8 = 0x01;
 pub(crate) const ADDR_TYPE_DOMAIN: u8 = 0x02;
@@ -10,7 +13,7 @@ pub(crate) const ADDR_TYPE_IPV6: u8 = 0x03;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TargetAddr {
     Ipv4(Ipv4Addr),
-    Domain(String),
+    Domain(Arc<str>),
     Ipv6(Ipv6Addr),
 }
 
@@ -25,7 +28,7 @@ impl TargetAddrRef<'_> {
     pub(crate) fn to_owned(self) -> TargetAddr {
         match self {
             Self::Ipv4(ip) => TargetAddr::Ipv4(ip),
-            Self::Domain(domain) => TargetAddr::Domain(domain.to_owned()),
+            Self::Domain(domain) => TargetAddr::Domain(domain.into()),
             Self::Ipv6(ip) => TargetAddr::Ipv6(ip),
         }
     }
@@ -153,7 +156,7 @@ mod tests {
     fn roundtrips_and_peeks_all_address_variants() {
         let addrs = [
             TargetAddr::Ipv4(Ipv4Addr::new(8, 8, 4, 4)),
-            TargetAddr::Domain("sub.example.com".to_owned()),
+            TargetAddr::Domain("sub.example.com".into()),
             TargetAddr::Ipv6(Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 1)),
         ];
 
@@ -177,15 +180,15 @@ mod tests {
     fn rejects_invalid_addresses_without_mutating_dst() {
         let mut out = BytesMut::from(&[0x55][..]);
         assert!(matches!(
-            TargetAddr::Domain(String::new()).encode(&mut out),
+            TargetAddr::Domain("".into()).encode(&mut out),
             Err(WireError::InvalidDomain(_))
         ));
         assert!(matches!(
-            TargetAddr::Domain("x".repeat(MAX_DOMAIN_LEN + 1)).encode(&mut out),
+            TargetAddr::Domain("x".repeat(MAX_DOMAIN_LEN + 1).into()).encode(&mut out),
             Err(WireError::InvalidDomain(_))
         ));
         assert!(matches!(
-            TargetAddr::Domain("bad host".to_owned()).encode(&mut out),
+            TargetAddr::Domain("bad host".into()).encode(&mut out),
             Err(WireError::InvalidDomain(_))
         ));
         assert_eq!(&out[..], &[0x55]);

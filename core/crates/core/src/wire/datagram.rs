@@ -389,7 +389,7 @@ mod tests {
     fn fragmented_datagram_out_of_order_and_duplicate_idempotent() {
         let msg = UdpMessage::new(
             99,
-            TargetAddr::Domain("quic.example.org".to_owned()),
+            TargetAddr::Domain("quic.example.org".into()),
             443,
             Bytes::from(vec![0x5c; 1280]),
         );

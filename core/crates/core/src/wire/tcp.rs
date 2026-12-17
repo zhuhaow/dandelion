@@ -160,7 +160,7 @@ mod tests {
 
         buf.clear();
         TcpConnectReq::new(
-            TargetAddr::Domain("a.io".to_owned()),
+            TargetAddr::Domain("a.io".into()),
             8443,
             Bytes::from_static(b"xy"),
         )
@@ -196,7 +196,7 @@ mod tests {
                 Bytes::new(),
             ),
             TcpConnectReq::new(
-                TargetAddr::Domain("example.com".to_owned()),
+                TargetAddr::Domain("example.com".into()),
                 8443,
                 Bytes::from_static(b"pad"),
             ),
@@ -253,24 +253,21 @@ mod tests {
         let mut out = BytesMut::new();
         assert_eq!(bad_port.encode(&mut out), Err(WireError::InvalidPort));
 
-        let empty_domain = TcpConnectReq::new(TargetAddr::Domain(String::new()), 80, Bytes::new());
+        let empty_domain = TcpConnectReq::new(TargetAddr::Domain("".into()), 80, Bytes::new());
         assert!(matches!(
             empty_domain.encode(&mut out),
             Err(WireError::InvalidDomain(_))
         ));
 
         let oversized_domain =
-            TcpConnectReq::new(TargetAddr::Domain("a".repeat(254)), 80, Bytes::new());
+            TcpConnectReq::new(TargetAddr::Domain("a".repeat(254).into()), 80, Bytes::new());
         assert!(matches!(
             oversized_domain.encode(&mut out),
             Err(WireError::InvalidDomain(_))
         ));
 
-        let bad_char_domain = TcpConnectReq::new(
-            TargetAddr::Domain("bad host.com".to_owned()),
-            80,
-            Bytes::new(),
-        );
+        let bad_char_domain =
+            TcpConnectReq::new(TargetAddr::Domain("bad host.com".into()), 80, Bytes::new());
         assert!(matches!(
             bad_char_domain.encode(&mut out),
             Err(WireError::InvalidDomain(_))

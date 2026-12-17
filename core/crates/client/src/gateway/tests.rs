@@ -152,7 +152,7 @@ fn local(port: u16) -> SocketAddr {
 }
 
 async fn roundtrip(udp: &mut GatewayUdp<'_>, source: SocketAddr, domain: &str) -> u32 {
-    let addr = TargetAddr::Domain(domain.to_owned());
+    let addr = TargetAddr::Domain(domain.into());
     udp.send(source, addr.clone(), 53, Bytes::new()).unwrap();
     let reply = timeout(Duration::from_secs(3), udp.recv())
         .await

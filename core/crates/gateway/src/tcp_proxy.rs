@@ -351,7 +351,7 @@ mod tests {
         assert_eq!(err, TcpConnectStatus::InvalidRequest);
 
         let err = dial_target(
-            &TargetAddr::Domain("127.0.0.1".to_owned()),
+            &TargetAddr::Domain("127.0.0.1".into()),
             80,
             OutboundPolicy::BlockNonGlobal,
             &resolver,
@@ -386,7 +386,7 @@ mod tests {
 
         // Domain resolving exclusively to blocked IPs returns PolicyBlocked.
         let err = dial_target(
-            &TargetAddr::Domain("rebind.test".to_owned()),
+            &TargetAddr::Domain("rebind.test".into()),
             80,
             OutboundPolicy::BlockNonGlobal,
             &resolver,
@@ -398,7 +398,7 @@ mod tests {
 
         // Empty or failed DNS resolution maps to DialFailed.
         let err = dial_target(
-            &TargetAddr::Domain("nxdomain.test".to_owned()),
+            &TargetAddr::Domain("nxdomain.test".into()),
             80,
             OutboundPolicy::BlockNonGlobal,
             &resolver,
@@ -416,7 +416,7 @@ mod tests {
             ..TcpProxyConfig::default()
         };
         let err = dial_target(
-            &TargetAddr::Domain("slow.test".to_owned()),
+            &TargetAddr::Domain("slow.test".into()),
             80,
             OutboundPolicy::AllowAll,
             &slow_resolver,

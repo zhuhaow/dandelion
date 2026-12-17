@@ -232,7 +232,7 @@ async fn auth_succeeds_for_multiple_users_and_identifies_user_id() {
     .unwrap();
 
     let mut s_alice = alice
-        .open_tcp(TargetAddr::Domain("example.com".to_owned()), 443)
+        .open_tcp(TargetAddr::Domain("example.com".into()), 443)
         .await
         .unwrap();
     s_alice.shutdown().await.unwrap();
@@ -256,7 +256,7 @@ async fn auth_succeeds_for_multiple_users_and_identifies_user_id() {
         vec![
             (
                 "alice".to_owned(),
-                TargetAddr::Domain("example.com".to_owned()),
+                TargetAddr::Domain("example.com".into()),
                 443
             ),
             (
@@ -400,7 +400,10 @@ async fn tcp_proxy_optimistic_0rtt_rejection_concurrent_echo_coalesced_and_half_
         let sess = session.clone();
         joins.push(tokio::spawn(async move {
             let stream: ProxyStream = sess
-                .open_tcp(TargetAddr::Domain(format!("q{idx}.example.com")), 443)
+                .open_tcp(
+                    TargetAddr::Domain(format!("q{idx}.example.com").into()),
+                    443,
+                )
                 .await
                 .unwrap();
             let (mut reader, mut writer) = tokio::io::split(stream);
@@ -443,7 +446,7 @@ async fn tcp_proxy_optimistic_0rtt_rejection_concurrent_echo_coalesced_and_half_
     let mut wire_buf = BytesMut::new();
     QuicStreamType::TcpProxy.encode(&mut wire_buf);
     TcpConnectReq::new(
-        TargetAddr::Domain("coalesced.quic.example".to_owned()),
+        TargetAddr::Domain("coalesced.quic.example".into()),
         443,
         Bytes::new(),
     )
@@ -513,7 +516,7 @@ async fn udp_proxy_datagrams_unfragmented_and_fragmented_roundtrip() {
         test_udp_message(11, 900, 0x22),
         UdpMessage::new(
             12,
-            TargetAddr::Domain("quic.example.org".to_owned()),
+            TargetAddr::Domain("quic.example.org".into()),
             443,
             Bytes::from(vec![0x44; 512]),
         ),

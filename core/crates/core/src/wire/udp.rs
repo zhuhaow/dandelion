@@ -172,7 +172,7 @@ mod tests {
 
         let domain_pkt = UdpMessage::new(
             7,
-            TargetAddr::Domain("a.io".to_owned()),
+            TargetAddr::Domain("a.io".into()),
             443,
             Bytes::from_static(b"q"),
         );
@@ -202,7 +202,7 @@ mod tests {
             ),
             UdpMessage::new(
                 2,
-                TargetAddr::Domain("quic.example.org".to_owned()),
+                TargetAddr::Domain("quic.example.org".into()),
                 443,
                 Bytes::from(vec![0xab; MAX_UDP_PAYLOAD_LEN]),
             ),

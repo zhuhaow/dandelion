@@ -261,7 +261,7 @@ bXRJYgXqf2qfqKuAcYuKQD0QtTpSHmFPxH1mxetWupw3GIDPbbnQZgUQ
 
             // 0-RTT TCP roundtrip via Domain target.
             let mut s_dom = session
-                .open_tcp(TargetAddr::Domain("echo.test".to_owned()), tcp_port)
+                .open_tcp(TargetAddr::Domain("echo.test".into()), tcp_port)
                 .await
                 .unwrap();
             s_dom.write_all(b"hello-h2-domain").await.unwrap();
@@ -289,7 +289,7 @@ bXRJYgXqf2qfqKuAcYuKQD0QtTpSHmFPxH1mxetWupw3GIDPbbnQZgUQ
             );
             let msg_dom = UdpMessage::new(
                 2,
-                TargetAddr::Domain("echo.test".to_owned()),
+                TargetAddr::Domain("echo.test".into()),
                 udp_port,
                 Bytes::from_static(b"udp-dom"),
             );
@@ -341,7 +341,7 @@ bXRJYgXqf2qfqKuAcYuKQD0QtTpSHmFPxH1mxetWupw3GIDPbbnQZgUQ
             .await
             .unwrap();
             let mut blocked = sess2
-                .open_tcp(TargetAddr::Domain("blocked.test".to_owned()), tcp_port)
+                .open_tcp(TargetAddr::Domain("blocked.test".into()), tcp_port)
                 .await
                 .unwrap();
             let err = blocked.read(&mut tmp).await.unwrap_err();
@@ -424,7 +424,7 @@ bXRJYgXqf2qfqKuAcYuKQD0QtTpSHmFPxH1mxetWupw3GIDPbbnQZgUQ
             let (mut udp_tx, mut udp_rx) = session.open_udp().unwrap();
             let msg_dom = UdpMessage::new(
                 3,
-                TargetAddr::Domain("echo.test".to_owned()),
+                TargetAddr::Domain("echo.test".into()),
                 udp_port,
                 Bytes::from(vec![0x5a; 1400]),
             );
