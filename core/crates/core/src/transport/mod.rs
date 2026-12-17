@@ -22,6 +22,8 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 pub(crate) const HANDSHAKE_READ_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
+// Per connection. H2 uses one stream for UDP, while QUIC uses datagrams.
+const MAX_CONCURRENT_STREAMS: u32 = 1024;
 pub(crate) const MAX_AUTH_PADDING_BYTES: usize = MAX_PADDING_LEN as usize;
 pub(crate) const MAX_TCP_REQ_BYTES: usize =
     1 + 1 + MAX_DOMAIN_LEN + 2 + 2 + MAX_PADDING_LEN as usize;

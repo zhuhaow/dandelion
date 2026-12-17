@@ -23,6 +23,13 @@ use std::time::Duration;
 const H2_ALPN: &[u8] = b"h2";
 const HTTP1_ALPN: &[u8] = b"http/1.1";
 
+// Hyper's adaptive window starts at 65,535 bytes. h2 derives its small DATA
+// frame budget from this window, so a burst of proxy handshakes can exhaust
+// it before the first RTT sample. Use fixed windows on both peers.
+const CONNECTION_WINDOW: u32 = 16 * 1024 * 1024;
+// Leave room for other streams if one downstream socket stops reading.
+const STREAM_WINDOW: u32 = CONNECTION_WINDOW / 2;
+
 /// Configuration shared by [`H2ClientSession`] and [`H2Server`].
 #[derive(Debug, Clone, Copy)]
 pub struct H2Config {

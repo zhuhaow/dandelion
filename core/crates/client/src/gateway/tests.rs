@@ -212,6 +212,39 @@ async fn lazy_shared_tcp_and_udp_for_both_transports() {
 }
 
 #[tokio::test]
+async fn one_session_supports_1023_tcp_streams_and_udp() {
+    LocalSet::new()
+        .run_until(async {
+            let (srv, udp) = Server::h2().await;
+            srv.start_quic(udp);
+            // H2 keeps a UDP stream open. QUIC used one stream for H3 auth
+            // and Quinn batches updates to the peer's stream credit.
+            let count = 1024 - 1;
+            for mode in [TransportMode::H2, TransportMode::Quic] {
+                let client = GatewayClient::new(srv.config(mode));
+                timeout(Duration::from_secs(30), async {
+                    let mut udp = client.open_udp().await.unwrap();
+                    let mut streams = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        let target = TargetAddr::Domain("echo.test".into());
+                        streams.push(client.open_tcp(target, 443).await.unwrap());
+                    }
+                    // open_tcp is optimistic. Keep every stream open until the
+                    // server confirms that all of them reached the handler.
+                    for stream in &mut streams {
+                        stream.wait_connected().await.unwrap();
+                    }
+                    roundtrip(&mut udp, local(1234), "a.test").await;
+                })
+                .await
+                .unwrap_or_else(|_| panic!("{mode:?} stalled with {count} TCP streams"));
+            }
+            assert_eq!(srv.echo.channels.load(Ordering::Relaxed), 2);
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn auto_falls_back_then_retries_quic_after_udp_ends() {
     LocalSet::new()
         .run_until(async {

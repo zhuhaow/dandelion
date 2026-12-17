@@ -251,7 +251,9 @@ impl H2Server {
         builder
             .http2()
             .timer(TokioTimer::new())
-            .adaptive_window(true)
+            .max_concurrent_streams(crate::transport::MAX_CONCURRENT_STREAMS)
+            .initial_connection_window_size(super::CONNECTION_WINDOW)
+            .initial_stream_window_size(super::STREAM_WINDOW)
             .keep_alive_interval(config.keep_alive_interval)
             .keep_alive_timeout(config.keep_alive_timeout);
 

@@ -88,7 +88,8 @@ impl H2ClientSession {
 
         let (sender, conn) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
             .timer(TokioTimer::new())
-            .adaptive_window(true)
+            .initial_connection_window_size(super::CONNECTION_WINDOW)
+            .initial_stream_window_size(super::STREAM_WINDOW)
             .keep_alive_interval(config.keep_alive_interval)
             .keep_alive_timeout(config.keep_alive_timeout)
             .keep_alive_while_idle(true)

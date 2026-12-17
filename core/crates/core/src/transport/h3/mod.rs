@@ -17,6 +17,10 @@ use std::{sync::Arc, time::Duration};
 
 const H3_ALPN: &[u8] = b"h3";
 const DEFAULT_DATAGRAM_BUFFER_SIZE: usize = 2 * 1024 * 1024;
+// Allow high-RTT transfers while limiting one slow reader to a quarter
+// of the connection's shared receive credit.
+const STREAM_RECEIVE_WINDOW: u32 = 8 * 1024 * 1024;
+const CONNECTION_RECEIVE_WINDOW: u32 = 32 * 1024 * 1024;
 
 /// Configuration shared by [`H3ClientSession`] and [`H3Server`].
 #[derive(Debug, Clone, Copy)]
@@ -49,6 +53,8 @@ impl H3Config {
             .map_err(|_| TransportError::InvalidConfig("max_idle_timeout out of range"))?;
         transport.max_idle_timeout(Some(idle_timeout));
         transport.keep_alive_interval(Some(self.keep_alive_interval));
+        transport.stream_receive_window(STREAM_RECEIVE_WINDOW.into());
+        transport.receive_window(CONNECTION_RECEIVE_WINDOW.into());
         transport.datagram_receive_buffer_size(Some(self.datagram_receive_buffer_size));
         transport.datagram_send_buffer_size(self.datagram_send_buffer_size);
         // `quinn::TransportConfig::default()` enables DPLPMTUD by default so `max_datagram_size()` tracks the path MTU.

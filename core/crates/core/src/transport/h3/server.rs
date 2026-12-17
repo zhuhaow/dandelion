@@ -297,6 +297,7 @@ impl H3Server {
 
         // Phase 2: Unwrap to raw QUIC — keep `h3_conn` in scope (unpolled) so H3 control/QPACK
         // streams stay open while dispatching DATAGRAMs and raw bi-streams.
+        conn.set_max_concurrent_bi_streams(crate::transport::MAX_CONCURRENT_STREAMS.into());
         tokio::spawn(handler.handle_udp(
             user_id.clone(),
             UdpSender::from_h3(H3UdpSender::new(conn.clone())),
