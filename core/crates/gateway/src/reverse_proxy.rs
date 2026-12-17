@@ -350,4 +350,6 @@ fn strip_hop_headers(headers: &mut HeaderMap) -> Result<(), ()> {
     Ok(())
 }
 
+#[cfg(test)]
+mod tests;
 mod websocket;
