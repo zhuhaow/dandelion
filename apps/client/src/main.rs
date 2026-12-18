@@ -1,16 +1,23 @@
 //! Desktop host for a single JS configuration. Platform policy lives here.
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(target_os = "linux")]
-use linux as platform;
-#[cfg(not(target_os = "linux"))]
+#[cfg_attr(target_os = "linux", path = "linux/mod.rs")]
 mod platform;
+#[cfg(target_os = "linux")]
+mod tun;
 
 use anyhow::{ensure, Context, Result};
 use clap::Parser;
-use dandelion_client::run_until_shutdown;
-use dandelion_js::Config;
-use std::{path::PathBuf, rc::Rc, time::Duration};
+use dandelion_client::{
+    resolver::{Resolver, ResolverConfig},
+    routing::Routing,
+    run_until_shutdown, ProxyInbound, TunInbound,
+};
+use dandelion_js::{Config, JsRouter};
+use std::{
+    net::{Ipv4Addr, Ipv6Addr},
+    path::PathBuf,
+    rc::Rc,
+    time::Duration,
+};
 use tokio::{signal, time::sleep};
 use tracing::{info, warn};
 
@@ -36,10 +43,7 @@ async fn main() -> Result<()> {
         println!("JavaScript syntax is valid");
         return Ok(());
     }
-    tokio::select! {
-        result = run(&source) => result,
-        result = stop_signal() => result,
-    }
+    run(&source).await
 }
 
 async fn stop_signal() -> Result<()> {
@@ -57,52 +61,127 @@ async fn stop_signal() -> Result<()> {
     Ok(())
 }
 
-async fn run(source: &str) -> Result<()> {
-    let mut host = platform::Host::default();
-    let mut restarting = false;
-    loop {
-        if restarting {
-            host.wait_until_online().await;
-        }
-        let system = match host.system_resolver() {
-            Ok(resolver) => Some(Rc::new(resolver)),
-            Err(error) => {
-                info!(%error, "system DNS unavailable, use dns.udp for explicit DNS");
-                None
-            }
-        };
-        let config = match Config::load(source, system).await {
-            Ok(config) => config,
-            // DHCP and upstream DNS may still be settling after a change.
-            Err(error) if restarting => {
-                warn!(%error, "setup failed after network change, retrying in 3s");
-                sleep(Duration::from_secs(3)).await;
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
-        ensure!(
-            config.tun.is_some() || !config.proxies.is_empty(),
-            "no inbounds configured"
-        );
-        let mut proxies = Vec::new();
-        for proxy in config.proxies {
-            proxies.push(proxy.bind().await.context("binding local proxy")?);
-        }
-        let tun = host
-            .prepare(config.tun, config.try_monitor_network_change)
-            .await?;
+type TunDns = (Ipv4Addr, Ipv6Addr);
 
-        restarting = false;
-        info!("client running");
-        run_until_shutdown(config.routing, tun, proxies, async {
-            host.wait_for_change().await;
-            restarting = true;
+fn check_dns(system: &ResolverConfig, (v4, v6): TunDns) -> Result<()> {
+    for server in &system.servers {
+        let ip = server.ip().to_canonical();
+        ensure!(
+            ip != v4 && ip != v6,
+            "system DNS points to TUN DNS {ip}, restore the system's upstream DNS"
+        );
+    }
+    Ok(())
+}
+
+async fn load_config(
+    source: &str,
+    snapshot: Option<ResolverConfig>,
+    previous: Option<TunDns>,
+) -> Result<Config> {
+    // Setup itself can resolve a gateway. Never give it a stale TUN address.
+    if let (Some(system), Some(old)) = (&snapshot, previous) {
+        check_dns(system, old)?;
+    }
+    let resolver = snapshot
+        .clone()
+        .map(Resolver::new)
+        .transpose()?
+        .map(Rc::new);
+    let config = Config::load(source, resolver).await?;
+    // The script chooses the new prefixes, including on first startup.
+    if let (Some(system), Some(tun)) = (&snapshot, &config.tun) {
+        check_dns(system, tun.fake_ip.dns_addresses())?;
+    }
+    Ok(config)
+}
+
+struct Client {
+    routing: Routing<JsRouter>,
+    proxies: Vec<ProxyInbound>,
+    tun: Option<TunInbound>,
+    tun_dns: Option<TunDns>,
+}
+
+async fn startup(
+    host: &mut platform::Host,
+    source: &str,
+    previous: Option<TunDns>,
+) -> Result<Client> {
+    let system = host
+        .system_dns()
+        .inspect_err(|error| {
+            info!(%error, "system DNS unavailable, use dns.udp for explicit DNS");
         })
+        .ok();
+    let config = load_config(source, system, previous).await?;
+    ensure!(
+        config.tun.is_some() || !config.proxies.is_empty(),
+        "no inbounds configured"
+    );
+    let mut proxies = Vec::new();
+    for proxy in config.proxies {
+        proxies.push(proxy.bind().await.context("binding local proxy")?);
+    }
+    // Prepare the TUN last so a failed bind never changes system DNS.
+    let tun_dns = config.tun.as_ref().map(|tun| tun.fake_ip.dns_addresses());
+    let tun = host
+        .prepare(config.tun, config.try_monitor_network_change)
         .await?;
-        if !restarting {
-            return Ok(());
+    Ok(Client {
+        routing: config.routing,
+        proxies,
+        tun,
+        tun_dns,
+    })
+}
+
+async fn restart(host: &mut platform::Host, source: &str, previous: Option<TunDns>) -> Client {
+    loop {
+        host.wait_until_online().await;
+        match startup(host, source, previous).await {
+            Ok(client) => return client,
+            Err(error) => {
+                warn!(error = %format_args!("{error:#}"), "restart failed, retrying in 3s")
+            }
         }
-        info!("network changed, restarting client");
+        sleep(Duration::from_secs(3)).await;
     }
 }
+
+async fn run(source: &str) -> Result<()> {
+    let mut host = platform::Host::default();
+    let stop = stop_signal();
+    tokio::pin!(stop);
+    let mut client = tokio::select! {
+        biased;
+        result = &mut stop => return result,
+        client = startup(&mut host, source, None) => client?,
+    };
+    loop {
+        let mut network_changed = false;
+        let mut stopped = Ok(());
+        info!("client running");
+        run_until_shutdown(client.routing, client.tun, client.proxies, async {
+            tokio::select! {
+                biased;
+                result = &mut stop => stopped = result,
+                () = host.wait_for_change() => network_changed = true,
+            }
+            host.shutdown().await;
+        })
+        .await?;
+        if !network_changed {
+            return stopped;
+        }
+        info!("network changed, restarting client");
+        client = tokio::select! {
+            biased;
+            result = &mut stop => return result,
+            client = restart(&mut host, source, client.tun_dns) => client,
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests;

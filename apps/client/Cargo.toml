@@ -21,3 +21,6 @@ libc.workspace = true
 rtnetlink = "0.24"
 tun-rs = { version = "2.8.21", default-features = false, features = ["async_tokio"] }
 zbus = { version = "6.7", default-features = false, features = ["tokio", "proxy"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net", "test-util"] }

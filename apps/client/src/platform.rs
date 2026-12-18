@@ -1,7 +1,7 @@
 //! Proxy-only fallback for platforms without a native TUN host yet.
 use anyhow::{ensure, Result};
 use dandelion_client::{
-    resolver::{ResolveError, Resolver},
+    resolver::{ResolveError, ResolverConfig},
     TunInbound,
 };
 use dandelion_js::TunConfig;
@@ -11,8 +11,8 @@ use std::future::pending;
 pub struct Host {}
 
 impl Host {
-    pub fn system_resolver(&self) -> Result<Resolver, ResolveError> {
-        Resolver::from_system_config()
+    pub fn system_dns(&self) -> Result<ResolverConfig, ResolveError> {
+        ResolverConfig::from_system()
     }
 
     pub async fn prepare(
@@ -29,6 +29,8 @@ impl Host {
         );
         Ok(None)
     }
+
+    pub async fn shutdown(&mut self) {}
 
     pub async fn wait_for_change(&mut self) {
         pending().await

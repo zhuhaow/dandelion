@@ -1,6 +1,6 @@
 //! Treat netlink events as hints. A TUN or unrelated route change should
 //! never cause a restart unless it also changes a default path.
-use anyhow::{Context, Result};
+use anyhow::Result;
 use futures_util::{StreamExt, TryStreamExt};
 use rtnetlink::{
     packet_route::{
@@ -12,21 +12,18 @@ use rtnetlink::{
     Handle, MulticastGroup,
 };
 use std::{net::IpAddr, time::Duration};
-use tokio::{
-    sync::mpsc,
-    time::{sleep, timeout},
-};
-use tracing::{info, warn};
+use tokio::{sync::mpsc, time::timeout};
+use tracing::info;
 
 #[derive(Debug, PartialEq, Eq)]
-struct DefaultRoute {
+pub struct DefaultRoute {
     index: u32,
-    interface: String,
+    pub interface: String,
     gateway: Option<RouteAddress>,
     addresses: Vec<IpAddr>,
 }
 
-type Network = [Option<DefaultRoute>; 2];
+pub type Network = [Option<DefaultRoute>; 2];
 
 fn default_route(message: RouteMessage) -> Option<(u32, DefaultRoute)> {
     let header = message.header;
@@ -135,40 +132,14 @@ async fn snapshot(handle: &Handle) -> Result<Network> {
     Ok(network)
 }
 
-pub struct Monitor {
-    handle: Handle,
-    events: mpsc::Receiver<()>,
-    network: Network,
-}
+pub struct Source(Handle);
 
-pub async fn start() -> Option<Monitor> {
-    match Monitor::new().await {
-        Ok(m) => {
-            let [ipv4, ipv6] = m
-                .network
-                .each_ref()
-                .map(|route| route.as_ref().map_or("none", |r| r.interface.as_str()));
-            info!(
-                ipv4,
-                ipv6, "monitoring main-table default routes and interface addresses via rtnetlink"
-            );
-            Some(m)
-        }
-        Err(error) => {
-            warn!(error = %format_args!("{error:#}"), "rtnetlink monitoring unavailable, continuing without it");
-            None
-        }
-    }
-}
-
-impl Monitor {
-    async fn new() -> Result<Self> {
+impl Source {
+    pub fn subscribe(tx: mpsc::Sender<()>) -> Result<Self> {
         use MulticastGroup::*;
         let (connection, handle, mut messages) = rtnetlink::new_multicast_connection(&[
             Link, Ipv4Ifaddr, Ipv6Ifaddr, Ipv4Route, Ipv6Route,
         ])?;
-        // Keep at most one pending wakeup, even during a slow client restart.
-        let (tx, events) = mpsc::channel(1);
         tokio::spawn(async move {
             tokio::select! {
                 _ = connection => {}
@@ -180,41 +151,12 @@ impl Monitor {
                 } => {}
             }
         });
-        let network = timeout(Duration::from_secs(3), snapshot(&handle)).await??;
-        Ok(Self {
-            handle,
-            events,
-            network,
-        })
+        info!("subscribed to main-table default route and interface changes via rtnetlink");
+        Ok(Self(handle))
     }
 
-    async fn refresh(&mut self) -> Result<bool> {
-        // Consume queued hints before the snapshot so later changes still wake us.
-        let _ = self.events.try_recv();
-        let now = timeout(Duration::from_secs(3), snapshot(&self.handle)).await??;
-        let changed = now != self.network;
-        self.network = now;
-        Ok(changed)
-    }
-
-    pub async fn changed(&mut self) -> Result<()> {
-        loop {
-            self.events.recv().await.context("netlink socket closed")?;
-            sleep(Duration::from_secs(1)).await;
-            if self.refresh().await? {
-                return Ok(());
-            }
-        }
-    }
-
-    pub async fn wait_until_online(&mut self) -> Result<()> {
-        // DHCP may have changed the network during the previous setup attempt.
-        self.refresh().await?;
-        if self.network == [None, None] {
-            info!("waiting for a default route");
-            self.changed().await?;
-        }
-        Ok(())
+    pub async fn snapshot(&self) -> Result<Network> {
+        timeout(Duration::from_secs(3), snapshot(&self.0)).await?
     }
 }
 
