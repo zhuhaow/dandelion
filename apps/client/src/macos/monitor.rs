@@ -119,11 +119,12 @@ impl Source {
     }
 
     pub async fn snapshot(&self) -> Result<Network> {
-        // One read distinguishes missing routes from a failed store request.
-        // SAFETY: the store and both arrays are live. Copy returns an owned dictionary.
+        // Leave the notification session on its dispatch queue.
+        // SAFETY: the session is nullable, both arrays are live, and Copy
+        // returns an owned dictionary or null on failure.
         let state = unsafe {
             let raw = SCDynamicStoreCopyMultiple(
-                self.store.as_concrete_TypeRef(),
+                ptr::null(),
                 self.keys.as_concrete_TypeRef(),
                 self.patterns.as_concrete_TypeRef(),
             );
