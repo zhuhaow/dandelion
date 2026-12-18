@@ -12,12 +12,68 @@ HTTP/2 (TLS over TCP).
 | [crates/core](crates/core) | `dandelion-core` | Wire protocol, authentication and shared transports |
 | [crates/client](crates/client) | `dandelion-client` | Client SDK with TUN, HTTP and SOCKS5 inbounds, DNS and routing |
 | [crates/js](crates/js) | `dandelion-js` | QuickJS bindings for client configuration and routing |
+| [apps/client](apps/client) | `dandelion` | Client CLI with HTTP, SOCKS5 and Linux TUN support |
 | [apps/gateway](apps/gateway) | `dandelion-gateway` | Gateway executable, TLS management and optional reverse proxy |
 
 The [client integration guide](crates/js/README.md) and
 [example script](crates/js/examples/config.mjs) describe the host application
 interface. The host supplies the TUN device and manages system DNS and network
 changes.
+
+## Client CLI
+
+Copy the [example](crates/js/examples/config.mjs) to a private file outside
+the checkout. Set your gateway host, token and any required `pathPrefix`.
+Only run trusted scripts. The example requests a dual-stack TUN and two
+loopback proxies. Remove the `inbound.tun(...)` call for proxy-only use.
+
+```sh
+cargo build --locked --release -p dandelion
+target/release/dandelion --check -c ~/config.mjs
+sudo target/release/dandelion -c ~/config.mjs
+```
+
+`--check` checks JavaScript module syntax only. Setup, gateway resolution
+and platform checks run when the client starts. Linux TUN requires `/dev/net/tun` and
+`CAP_NET_ADMIN`. For proxy-only use on unprivileged ports, omit `sudo`.
+Linux installs connected routes for the two Fake IP prefixes. Choose prefixes
+that do not overlap your networks. The CLI leaves the default route, firewall
+and IP forwarding settings alone.
+
+The CLI asks the client SDK for a DNS snapshot before evaluating the
+script on each startup or restart. On Linux the SDK reads
+non-loopback upstreams from `/etc/resolv.conf`. If that file lists the
+systemd-resolved stub at `127.0.0.53`, only the upstreams in
+`/run/systemd/resolve/resolv.conf` are eligible. macOS uses `libresolv`.
+These snapshots do not preserve split DNS. If no snapshot is available
+(including on Windows), replace `dns.system()` in the example with
+`dns.udp({ servers: ["192.0.2.1"] })` using a reachable upstream address.
+Avoid local stubs that forward back to the TUN.
+
+Both optional host features default to off. If a request fails the CLI
+warns and continues. Failure to create a requested TUN stops startup.
+
+- `inbound.tun({ trySetupDNS: true })` requests temporary DNS on the TUN.
+  On Linux the CLI assumes systemd-resolved handles DNS only when
+  `127.0.0.53` is the sole nameserver in `/etc/resolv.conf` and the SDK
+  found usable upstream addresses. This heuristic applies even if the
+  script uses `dns.udp`. Mixed nameservers disable automatic setup.
+  The CLI logs its decision and, when eligible, asks systemd-resolved
+  over the system D-Bus to set the TUN's DNS server and routing domain
+  `~.`. Removing the TUN clears these per-link settings.
+  If setup is skipped or fails, use either logged TUN DNS address manually
+  while the interface is running and restore the previous settings on exit.
+  Applications that bypass this DNS can bypass domain routing.
+- `return { route, tryMonitorNetworkChange: true }` requests automatic
+  restarts. On Linux the CLI listens for kernel notifications through
+  rtnetlink. Neither monitoring nor DNS setup launches external commands.
+  After coalescing notifications for one second the CLI compares
+  the lowest-metric non-source-specific IPv4 and IPv6 defaults in the Linux main table,
+  their gateways and stable interface addresses. DNS-only changes and
+  policy routing are outside this check. On a change, active connections
+  close and the CLI reruns the original script with fresh DNS and Fake IP
+  state. If both default routes disappear it waits for one to return.
+  Applications may still cache old addresses between runs.
 
 ## Gateway
 

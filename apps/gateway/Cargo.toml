@@ -8,7 +8,7 @@ authors.workspace = true
 [dependencies]
 anyhow.workspace = true
 bytes.workspace = true
-clap = { version = "4.6", features = ["derive"] }
+clap.workspace = true
 dandelion-core.workspace = true
 futures-util = { workspace = true, features = ["std"] }
 hickory-resolver = { workspace = true, features = ["system-config", "tokio"] }
@@ -29,7 +29,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time", "macros", "signal"] }
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 tracing.workspace = true
-tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+tracing-subscriber.workspace = true
 tungstenite = "0.30"
 x509-parser = "0.18"
 
