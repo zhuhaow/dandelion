@@ -115,6 +115,26 @@ the user stops the client.
   state. If both default routes disappear it waits for one to return.
   Applications may still cache old addresses between runs.
 
+### Docker
+
+For proxy-only use, remove `inbound.tun(...)` from the example and bind HTTP
+and SOCKS5 to `0.0.0.0:8080` and `0.0.0.0:1080` inside the container. Publish
+the ports on host loopback and keep the container on a trusted network.
+If Docker only provides a loopback DNS stub, set a reachable upstream with
+`dns.udp`. The image runs as UID 65532 by default. To read a private config
+as its owner, run this as a non-root user.
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" \
+  -v "$HOME/config.mjs:/etc/dandelion/config.mjs:ro" \
+  -p 127.0.0.1:8080:8080/tcp -p 127.0.0.1:1080:1080/tcp \
+  ghcr.io/zhuhaow/dandelion:edge
+```
+
+For a TUN in the container's network namespace, keep `inbound.tun(...)`
+and replace the user option with `--user 0:0 --cap-add NET_ADMIN --device /dev/net/tun`.
+This leaves host routing and DNS unchanged.
+
 ## Gateway
 
 ### Build from source

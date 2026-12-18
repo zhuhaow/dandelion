@@ -140,8 +140,16 @@ jobs:
     permissions:
       contents: read
       packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: gateway
+            image: dandelion-gateway
+          - app: client
+            image: dandelion
     concurrency:
-      group: publish-gateway-image
+      group: publish-${{ matrix.app }}-image
       queue: max
     steps:
       - uses: actions/checkout@v7
@@ -158,7 +166,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Publish Gateway edge image
+      - name: Publish ${{ matrix.app }} edge image
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -171,12 +179,12 @@ jobs:
 
           docker buildx build --push \
             --platform linux/amd64,linux/arm64 \
-            --tag "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/dandelion-gateway:edge" \
+            --tag "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${{ matrix.image }}:edge" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --annotation "index:org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA" \
-            --file apps/gateway/Dockerfile dist
+            --file apps/${{ matrix.app }}/Dockerfile dist
 
   publish_snap:
     needs: [check_rust, build_binaries]
