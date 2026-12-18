@@ -22,15 +22,26 @@ use tokio::{net::TcpListener, time::timeout};
 
 /// The host owns device creation and listener binding. No inbound is live yet.
 pub struct Config {
+    /// Ask the host to rebuild the client on network changes when supported.
+    pub try_monitor_network_change: bool,
     pub routing: Routing<JsRouter>,
     pub tun: Option<TunConfig>,
     pub proxies: Vec<ProxyConfig>,
 }
 
 impl Config {
+    /// Compile the module without executing top-level code or calling setup.
+    pub async fn check_syntax(source: &str) -> Result<()> {
+        Runtime::new()
+            .await?
+            .execute(async |ctx| Module::declare(ctx, "config.mjs", source).map(|_| ()))
+            .await
+            .context("checking JavaScript syntax")
+    }
+
     /// Evaluate one ES module before changing system DNS. Pass a resolver snapshot
-    /// from the host, or None to read the system configuration on first use.
-    /// On iOS, automatic discovery reads plain DNS servers via libresolv.
+    /// from the host. With `None`, setup fails if it requests system DNS
+    /// explicitly or through a default resolver.
     pub async fn load(source: &str, system: Option<Rc<Resolver>>) -> Result<Self> {
         timeout(runtime::TIMEOUT, Self::initialize(source, system))
             .await
@@ -39,7 +50,7 @@ impl Config {
 
     async fn initialize(source: &str, system: Option<Rc<Resolver>>) -> Result<Self> {
         let runtime = Runtime::new().await?;
-        let (handler, mut setup) = runtime
+        let (handler, try_monitor_network_change, mut setup) = runtime
             .execute(async |ctx| {
                 let (module, ready) = Module::declare(ctx.clone(), "config.mjs", source)?.eval()?;
                 ready.into_future::<()>().await?;
@@ -50,17 +61,11 @@ impl Config {
                         Exception::throw_type(&ctx, "expected a default export function")
                     })?;
                 let result: MaybePromise = init.call((api::create(&ctx, system)?,))?;
-                let handler = result
-                    .into_future::<Value>()
-                    .await?
-                    .into_function()
-                    .ok_or_else(|| {
-                        Exception::throw_type(&ctx, "setup must return a routing function")
-                    })?;
+                let (handler, monitor) = api::setup_result(result.into_future().await?)?;
                 let setup = ctx
                     .remove_userdata::<Setup>()?
                     .expect("setup was installed");
-                Ok((Persistent::save(&ctx, handler), setup))
+                Ok((Persistent::save(&ctx, handler), monitor, setup))
             })
             .await
             .context("JavaScript setup failed")?;
@@ -72,6 +77,7 @@ impl Config {
             ids,
         };
         Ok(Self {
+            try_monitor_network_change,
             routing: Routing::new(router, outbounds),
             tun: setup.tun.into_inner(),
             proxies: setup.proxies.into_inner(),
@@ -115,6 +121,8 @@ impl Router for JsRouter {
 /// Read the addresses and routes from this exact store before attaching a device.
 /// The default IPv6 prefix is generated once per store.
 pub struct TunConfig {
+    /// Ask the host to configure DNS on this interface when supported.
+    pub try_setup_dns: bool,
     pub fake_ip: FakeIpStore<OutboundId>,
     pub mtu: usize,
     pub fake_ttl: u32,

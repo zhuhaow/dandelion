@@ -16,7 +16,7 @@ use rquickjs::{
     class::Trace,
     prelude::{Exhaustive, Func, Opt},
     runtime::UserDataGuard,
-    Class, Ctx, Exception, FromJs, JsLifetime, Object, Result, Value,
+    Class, Ctx, Exception, FromJs, Function, JsLifetime, Object, Result, Value,
 };
 use rustls::pki_types::ServerName;
 use std::{
@@ -85,6 +85,14 @@ pub(super) fn create<'js>(ctx: &Ctx<'js>, system: Option<Rc<Resolver>>) -> Resul
     api.set("outbound", outbound)?;
     api.set("reject", Choice { index: None })?;
     Ok(api)
+}
+
+pub(super) fn setup_result<'js>(options: Object<'js>) -> Result<(Function<'js>, bool)> {
+    check_keys(&options, &["route", "tryMonitorNetworkChange"])?;
+    Ok((
+        options.get("route")?,
+        optional::<bool>(&options, "tryMonitorNetworkChange")?.unwrap_or(false),
+    ))
 }
 
 fn system_resolver(state: &Setup, ctx: &Ctx) -> Result<Rc<Resolver>> {
@@ -199,7 +207,8 @@ fn tun<'js>(ctx: Ctx<'js>, options: Opt<Value<'js>>, _: Exhaustive) -> Result<()
         return Err(Exception::throw_type(&ctx, "only one TUN is allowed"));
     }
     let options = options_or_empty(ctx.clone(), options)?;
-    check_keys(&options, &["resolver", "mtu", "fakeIp"])?;
+    check_keys(&options, &["resolver", "mtu", "fakeIp", "trySetupDNS"])?;
+    let try_setup_dns = optional::<bool>(&options, "trySetupDNS")?.unwrap_or(false);
     let mtu = number(&options, "mtu", StackConfig::default().mtu as u32)? as usize;
     if !(1280..=65535).contains(&mtu) {
         return Err(Exception::throw_range(&ctx, "invalid TUN MTU"));
@@ -228,6 +237,7 @@ fn tun<'js>(ctx: Ctx<'js>, options: Opt<Value<'js>>, _: Exhaustive) -> Result<()
     state
         .tun
         .set(TunConfig {
+            try_setup_dns,
             fake_ip,
             mtu,
             fake_ttl,

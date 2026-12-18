@@ -5,13 +5,14 @@ export default function setup({ dns, inbound, outbound, reject }) {
         host: "gateway.example.org",
         token: "replace-with-your-token",
         transport: "auto",
+        resolver,
     })
 
-    inbound.tun({ resolver, mtu: 1500, fakeIp: { ttl: 60 } })
+    inbound.tun({ resolver, trySetupDNS: true, mtu: 1500, fakeIp: { ttl: 60 } })
     inbound.http("127.0.0.1:8080")
     inbound.socks5("127.0.0.1:1080")
 
-    return async host => {
+    async function route(host) {
         if (host === "blocked.example") return reject
         if (host === "localhost" || host === "::1" || host === "127.0.0.1") return direct
 
@@ -21,4 +22,6 @@ export default function setup({ dns, inbound, outbound, reject }) {
         }
         return gateway
     }
+
+    return { route, tryMonitorNetworkChange: true }
 }

@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use dandelion_client::{
     gateway::{GatewayClient, GatewayConfig, TransportMode},
     outbound::{Direct, Outbound, OutboundId, Outbounds},
-    resolver::{ResolveError, Resolver},
+    resolver::Resolver,
 };
 use dandelion_core::{auth::ClientAuth, transport::tls::ring_provider};
 use rquickjs::JsLifetime;
@@ -20,7 +20,7 @@ use std::{
 
 #[derive(Default, JsLifetime)]
 pub(super) struct Setup {
-    system: OnceCell<Rc<Resolver>>,
+    system: Option<Rc<Resolver>>,
     outbounds: RefCell<Vec<Registration>>,
     pub tun: OnceCell<TunConfig>,
     pub proxies: RefCell<Vec<ProxyConfig>>,
@@ -33,20 +33,16 @@ pub(super) enum Registration {
 
 impl Setup {
     pub fn new(system: Option<Rc<Resolver>>) -> Self {
-        let state = Self::default();
-        if let Some(system) = system {
-            let _ = state.system.set(system);
+        Self {
+            system,
+            ..Self::default()
         }
-        state
     }
 
-    pub fn system(&self) -> Result<Rc<Resolver>, ResolveError> {
-        if let Some(resolver) = self.system.get() {
-            return Ok(resolver.clone());
-        }
-        let resolver = Rc::new(Resolver::from_system_config()?);
-        let _ = self.system.set(resolver.clone());
-        Ok(resolver)
+    pub fn system(&self) -> Result<Rc<Resolver>> {
+        self.system.clone().context(
+            "system DNS unavailable, configure a resolver with dns.udp({ servers: [...] })",
+        )
     }
 
     pub fn register(&self, outbound: Registration) -> usize {

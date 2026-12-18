@@ -34,6 +34,14 @@ async fn load(source: &str) -> Config {
 }
 
 #[tokio::test]
+async fn syntax_check_never_evaluates_the_module() {
+    Config::check_syntax("throw new Error('must not run'); export default 42;")
+        .await
+        .unwrap();
+    assert!(Config::check_syntax("export default (").await.is_err());
+}
+
+#[tokio::test]
 async fn registration_and_sync_closure() {
     let system = resolver("127.0.0.1:53".parse().unwrap());
     let config = Config::load(
@@ -50,7 +58,7 @@ async fn registration_and_sync_closure() {
                 ipv4: "198.18.1.0/24", ipv6: "fd00::/64", ttl: 30, capacity: 128
             }})
             const rules = new Map([["local", direct], ["other", other], ["blocked", reject]])
-            return host => rules.get(host) ?? gateway
+            return {route: host => rules.get(host) ?? gateway}
         }
     "#,
         Some(system.clone()),
@@ -64,7 +72,9 @@ async fn registration_and_sync_closure() {
             ProxyConfig::Socks5("[::1]:1080".parse().unwrap()),
         ]
     );
+    assert!(!config.try_monitor_network_change);
     let tun = config.tun.unwrap();
+    assert!(!tun.try_setup_dns);
     assert_eq!((tun.mtu, tun.fake_ttl), (1400, 30));
     assert_eq!(tun.fake_ip.dns_addresses().0.to_string(), "198.18.1.2");
     assert_eq!(tun.fake_ip.dns_addresses().1.to_string(), "fd00::2");
@@ -92,6 +102,70 @@ async fn registration_and_sync_closure() {
 }
 
 #[tokio::test]
+async fn optional_host_features() {
+    let config = load(
+        r#"
+        export default async ({inbound, outbound}) => {
+            const direct = outbound.direct()
+            inbound.tun({trySetupDNS: true})
+            return {route: async () => direct, tryMonitorNetworkChange: true}
+        }
+    "#,
+    )
+    .await;
+    assert!(config.try_monitor_network_change);
+    assert!(config.tun.unwrap().try_setup_dns);
+    assert!(config.routing.route("example.org").await.is_ok());
+
+    let config = load("export default ({reject}) => ({route: () => reject})").await;
+    assert!(!config.try_monitor_network_change);
+    assert!(matches!(
+        config.routing.route("example.org").await,
+        Err(RouteError::Rejected)
+    ));
+}
+
+#[tokio::test]
+async fn missing_system_dns_only_fails_when_requested() {
+    for call in [
+        "dns.system()",
+        "outbound.direct()",
+        "inbound.tun()",
+        "outbound.gateway({host: 'gateway.example.org', token: 'test-token'})",
+    ] {
+        let script = format!(
+            "export default ({{dns, inbound, outbound, reject}}) => {{
+                {call}
+                return {{route: () => reject}}
+            }}"
+        );
+        let err = Config::load(&script, None).await.err().expect(call);
+        let message = format!("{err:#}");
+        assert!(
+            message.contains("system DNS unavailable"),
+            "{call}: {message}"
+        );
+        assert!(message.contains("dns.udp"), "{call}: {message}");
+    }
+
+    let config = Config::load(
+        r#"
+        export default ({dns, inbound, outbound}) => {
+            const resolver = dns.udp({servers: ["192.0.2.1"]})
+            inbound.tun({resolver, trySetupDNS: true})
+            const direct = outbound.direct({resolver})
+            const gateway = outbound.gateway({host: "192.0.2.2", token: "test-token"})
+            return {route: host => host === "localhost" ? direct : gateway}
+        }
+        "#,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(config.tun.unwrap().try_setup_dns);
+}
+
+#[tokio::test]
 async fn async_setup_lookup_and_route() {
     let config = Config::load(
         r#"
@@ -99,7 +173,7 @@ async fn async_setup_lookup_and_route() {
             const resolver = dns.udp({servers: ["192.0.2.1", "2001:db8::1", "[::1]:5353"]})
             const [ip] = await resolver.lookup("::1")
             const direct = outbound.direct({resolver})
-            return async host => (await resolver.lookup(host)).includes(ip) ? direct : reject
+            return {route: async host => (await resolver.lookup(host)).includes(ip) ? direct : reject}
         }
     "#,
         None,
@@ -116,6 +190,13 @@ async fn async_setup_lookup_and_route() {
 #[tokio::test]
 async fn invalid_setup_fails_before_startup() {
     for body in [
+        "return () => reject",
+        "return {route: false}",
+        "return {tryMonitorNetworkChange: true}",
+        "return {route: () => reject, tryMonitorNetworkChange: 1}",
+        "return {route: () => reject, monitorNetworkChange: true}",
+        "inbound.tun({trySetupDNS: null})",
+        "inbound.tun({trySetupDNS: 'yes'})",
         "inbound.tun(); inbound.tun()",
         "inbound.tun({mtu: 1200})",
         "inbound.tun({fakeIp:{capacity: 0}})",
@@ -144,7 +225,7 @@ async fn invalid_setup_fails_before_startup() {
         "throw new Error('setup error')",
     ] {
         let script = format!(
-            "export default ({{inbound,outbound,dns,reject}}) => {{ {body}; return () => reject }}"
+            "export default ({{inbound,outbound,dns,reject}}) => {{ {body}; return {{route: () => reject}} }}"
         );
         let result = Config::load(&script, Some(resolver("127.0.0.1:53".parse().unwrap()))).await;
         let Some(err) = result.err() else {
@@ -170,7 +251,7 @@ async fn closed_registration_and_invalid_decisions_are_evaluation_errors() {
         r#"
         export default ({dns, inbound, outbound, reject}) => {
             const direct = outbound.direct()
-            return async host => {
+            async function route(host) {
                 switch (host) {
                     case 'direct': return direct
                     case 'rejected': return reject
@@ -183,6 +264,7 @@ async fn closed_registration_and_invalid_decisions_are_evaluation_errors() {
                     case 'error': throw new Error('oops')
                 }
             }
+            return {route}
         }
     "#,
     )
@@ -211,11 +293,12 @@ async fn interrupted_script_and_pending_promise_leave_runtime_usable() {
         r#"
         export default ({outbound}) => {
             const direct = outbound.direct()
-            return host => {
+            function route(host) {
                 if (host === 'loop') { while (true) {} }
                 if (host === 'wait') return new Promise(() => {})
                 return direct
             }
+            return {route}
         }
     "#,
     )
@@ -236,7 +319,7 @@ async fn undefined_options_use_defaults() {
         export default ({inbound, outbound}) => {
             inbound.tun(undefined)
             const direct = outbound.direct(undefined)
-            return () => direct
+            return {route: () => direct}
         }
     "#,
     )
@@ -249,7 +332,7 @@ async fn undefined_options_use_defaults() {
 async fn microtask_errors_include_the_cause() {
     let script = r#"export default ({reject}) => {
         queueMicrotask(() => { throw new Error("setup job failed") })
-        return () => reject
+        return {route: () => reject}
     }"#;
     let error = Config::load(script, None).await.err().unwrap();
     assert!(
@@ -261,7 +344,7 @@ async fn microtask_errors_include_the_cause() {
         r#"
         export default ({outbound}) => {
             const direct = outbound.direct()
-            return async host => {
+            async function route(host) {
                 if (host === "loop") { await Promise.resolve(); while (true) {} }
                 if (host === "throw") {
                     queueMicrotask(() => { throw new Error("route job failed") })
@@ -269,6 +352,7 @@ async fn microtask_errors_include_the_cause() {
                 }
                 return direct
             }
+            return {route}
         }
     "#,
     )
@@ -299,10 +383,11 @@ async fn ready_microtasks_run_between_synchronous_routes() {
         export default ({outbound, reject}) => {
             const direct = outbound.direct()
             let ready = false
-            return host => {
+            function route(host) {
                 if (host === "start") Promise.resolve().then(() => { ready = true })
                 return ready ? direct : reject
             }
+            return {route}
         }
     "#,
     )
@@ -341,11 +426,12 @@ async fn check_order(order: &[usize], cancel_first: usize) {
         export default ({dns, outbound, reject}) => {
             const resolver = dns.system()
             const direct = outbound.direct()
-            return async host => {
+            async function route(host) {
                 if (host === "fast") return direct
                 const ips = await resolver.lookup(host)
                 return ips.includes("192.0.2.5") ? direct : reject
             }
+            return {route}
         }
     "#,
         Some(resolver(socket.local_addr().unwrap())),
@@ -413,7 +499,7 @@ async fn gateway_resolution_is_covered_by_the_setup_timeout() {
     let script = r#"
         export default ({outbound}) => {
             const gateway = outbound.gateway({host: "edge.example.org", token: "test-token"})
-            return () => gateway
+            return {route: () => gateway}
         }
     "#;
     let config = Config::load(script, Some(system.clone()));
@@ -439,13 +525,20 @@ async fn gateway_dns_is_deferred_until_setup_succeeds() {
             throw new Error("stop")
         }
     "#;
-    assert!(Config::load(bad, Some(system.clone())).await.is_err());
+    assert!(Config::load(bad, Some(system)).await.is_err());
     let mut buf = [0; 2048];
     assert_eq!(
         socket.try_recv_from(&mut buf).unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
-    let good = include_str!("../examples/config.mjs").replace("127.0.0.1:8080", "127.0.0.1:0");
+    // Changing just the example's resolver must also cover gateway resolution.
+    let server = socket.local_addr().unwrap();
+    let good = include_str!("../examples/config.mjs")
+        .replace("127.0.0.1:8080", "127.0.0.1:0")
+        .replace(
+            "dns.system()",
+            &format!("dns.udp({{servers: ['{server}']}})"),
+        );
     let answers = async {
         for _ in 0..2 {
             let (n, peer) = socket.recv_from(&mut buf).await.unwrap();
@@ -464,7 +557,7 @@ async fn gateway_dns_is_deferred_until_setup_succeeds() {
         }
     };
     let (config, ()) = timeout(Duration::from_secs(3), async {
-        tokio::join!(Config::load(&good, Some(system)), answers)
+        tokio::join!(Config::load(&good, None), answers)
     })
     .await
     .unwrap();
@@ -493,10 +586,11 @@ async fn dropping_a_route_mid_lookup_releases_resolver_on_shutdown() {
         r#"
         export default ({dns, reject}) => {
             const resolver = dns.system()
-            return async host => {
+            async function route(host) {
                 if (host !== 'fast') await resolver.lookup(host)
                 return reject
             }
+            return {route}
         }
     "#,
         Some(system.clone()),

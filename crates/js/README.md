@@ -6,17 +6,21 @@ Replace the example gateway and token before use. Keep the file private.
 ## Script contract
 
 Export one default function from a self-contained ES module. The host calls
-it once with `{ dns, inbound, outbound, reject }`. Return a function accepting
-one normalized host. Both functions may be synchronous or async. Pass options
+it once per client instance with `{ dns, inbound, outbound, reject }`. Return
+an object `{ route }` or `{ route, tryMonitorNetworkChange: true }`.
+The `route(host)` function accepts one normalized host.
+Both functions may be synchronous or async. Pass options
 as plain objects, for example `outbound.direct({ resolver })`. Missing and
 `undefined` options select defaults. Extra arguments and `null` are errors.
 
-- `dns.system()` uses the host's resolver snapshot. Without an injected
-  resolver, the first use reads system DNS on desktop and iOS.
-  All defaults share the same resolver and TTL cache.
+- `dns.system()` returns the host's resolver snapshot. All defaults share
+  that resolver and TTL cache. If the host provides no snapshot, requesting
+  system DNS fails during setup. The JS runtime never reads OS DNS settings.
 - `dns.udp({ servers: ["192.0.2.1", "[2001:db8::1]:5353"] })` uses explicit
   DNS servers. The default port is 53. TCP fallback uses the same port.
   `await resolver.lookup(host)` returns IP strings or rejects on failure.
+  To run without system DNS, pass this resolver to each direct outbound,
+  TUN and gateway with a hostname. A gateway specified by IP needs no DNS.
 - `outbound.direct({ resolver })` and `outbound.direct()` register direct
   connections. Multiple direct outbounds may use different resolvers.
 - `outbound.gateway({ host, token, port, pathPrefix, transport, resolver })`
@@ -24,12 +28,18 @@ as plain objects, for example `outbound.direct({ resolver })`. Missing and
   transport `"auto"` (also `"quic"` or `"h2"`) and the system resolver.
   After setup, a hostname resolves once to the first usable IP. TLS checks
   the original host against platform trust. The connection opens on demand.
-- `inbound.tun()` accepts optional `{ resolver, mtu, fakeIp }`. The resolver
+- `inbound.tun()` accepts optional `{ resolver, mtu, fakeIp, trySetupDNS }`. The resolver
   handles upstream TUN DNS queries. The defaults are the system resolver,
   MTU 1500 and `{ ipv4: "198.18.0.0/15", capacity: 32768, ttl: 60 }` with
   a random IPv6 ULA /64. Set `fakeIp.ipv6` to choose a fixed prefix.
 - `inbound.http("127.0.0.1:8080")` and `inbound.socks5("[::1]:1080")`
   register unauthenticated listeners. Prefer loopback addresses.
+
+The optional booleans `tryMonitorNetworkChange` and `trySetupDNS` default
+to false. They request that the host restart the client on network changes
+and configure system DNS for the TUN, respectively. They are exposed as
+`Config::try_monitor_network_change` and `TunConfig::try_setup_dns`.
+The host decides which requests it can honor and should warn on failure.
 
 Create resolvers, outbounds and inbounds during setup. The routing closure
 can keep resolver and outbound handles. Return an outbound handle or the
@@ -43,17 +53,25 @@ the fake address.
 
 Build targets are desktop and iOS. On macOS, the client uses bindgen and
 libclang with the target SDK to generate libresolv bindings for iOS and
-macOS tests. iOS builds also generate QuickJS bindings. When invoking Cargo
+macOS. iOS builds also generate QuickJS bindings. When invoking Cargo
 outside Xcode for iOS, set `IPHONEOS_DEPLOYMENT_TARGET` to the host app's
 deployment target so Rust and the native libraries agree on the minimum version.
 
-On iOS, `libresolv` provides a snapshot of plain DNS server addresses.
-This does not reproduce per-domain routing or encrypted DNS settings.
-If no usable address is available, supply a resolver or configure `dns.udp`
-explicitly.
+Call `dandelion_client::resolver::Resolver::from_system_config()` before
+changing DNS. The SDK reads Linux upstreams or uses `libresolv` on macOS and
+iOS. It returns an error on unsupported platforms or when no usable server
+is available. The snapshot omits split DNS and encrypted DNS settings.
+
+Linux hosts that manage TUN DNS can call
+`dandelion_client::resolver::linux::snapshot(previous_dns)` instead. Pass
+`None` on first startup and the previous tunnel DNS IP on restart to exclude
+stale entries. The result includes the resolver and a `DnsSource` indicating
+whether the systemd-resolved stub is absent, listed alone or mixed with
+other nameservers. The host decides whether to configure the link.
 
 1. Call `Config::load(source, system).await` on a Tokio runtime before changing
-   DNS. Pass `Some(Rc<Resolver>)` for a platform-provided snapshot, or `None`.
+   DNS. Pass `Some(Rc<Resolver>)` for a platform-provided snapshot, or `None`
+   when system DNS is unavailable.
    Ensure DNS servers remain reachable outside the tunnel.
 2. Validate the requested inbounds against host capabilities. At most one
    TUN is allowed. For each proxy call `proxy.bind().await`. For a TUN use
