@@ -62,12 +62,11 @@ changing DNS. The SDK reads Linux upstreams or uses `libresolv` on macOS and
 iOS. It returns an error on unsupported platforms or when no usable server
 is available. The snapshot omits split DNS and encrypted DNS settings.
 
-Linux hosts that manage TUN DNS can call
-`dandelion_client::resolver::linux::snapshot(previous_dns)` instead. Pass
-`None` on first startup and the previous tunnel DNS IP on restart to exclude
-stale entries. The result includes the resolver and a `DnsSource` indicating
-whether the systemd-resolved stub is absent, listed alone or mixed with
-other nameservers. The host decides whether to configure the link.
+Hosts that need to check upstream addresses before building a resolver can
+call `ResolverConfig::from_system()` and pass the result to `Resolver::new`.
+On Linux, `dandelion_client::resolver::linux::snapshot()` also provides a
+`DnsSource` indicating whether the systemd-resolved stub is absent, listed
+alone or mixed with other nameservers. The host owns the restart policy.
 
 1. Call `Config::load(source, system).await` on a Tokio runtime before changing
    DNS. Pass `Some(Rc<Resolver>)` for a platform-provided snapshot, or `None`

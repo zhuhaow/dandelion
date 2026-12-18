@@ -10,7 +10,8 @@ mod ffi {
     include!(concat!(env!("OUT_DIR"), "/resolv.rs"));
 }
 
-pub(super) fn system_config() -> Result<ResolverConfig, ResolveError> {
+/// Read the default plain DNS upstreams from libresolv.
+pub fn snapshot() -> Result<ResolverConfig, ResolveError> {
     let mut state = ffi::__res_9_state::default();
     let mut addresses = [ffi::res_9_sockaddr_union::default(); ffi::MAXNS as usize];
     // SAFETY: bindgen zero-initializes the SDK types. The buffer length is in
@@ -26,9 +27,11 @@ pub(super) fn system_config() -> Result<ResolverConfig, ResolveError> {
     // getservers returns the total count, which can exceed the buffer length.
     let count =
         usize::try_from(count).map_err(|_| "failed to read system DNS servers from libresolv")?;
-    Ok(ResolverConfig {
-        servers: addresses.iter().take(count).filter_map(server).collect(),
-    })
+    let servers: Vec<_> = addresses.iter().take(count).filter_map(server).collect();
+    if servers.is_empty() {
+        return Err("no usable DNS servers from libresolv".into());
+    }
+    Ok(ResolverConfig { servers })
 }
 
 fn server(addr: &ffi::res_9_sockaddr_union) -> Option<SocketAddr> {
@@ -59,7 +62,6 @@ fn server(addr: &ffi::res_9_sockaddr_union) -> Option<SocketAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::resolver::Resolver;
 
     #[test]
     fn reads_ipv4_and_skips_unusable_entries() {
@@ -105,9 +107,10 @@ mod tests {
 
     #[test]
     fn snapshots_libresolv_without_requiring_network_access() {
-        let config = system_config().unwrap();
-        // The host may have no usable DNS servers, especially in CI.
-        let empty = config.servers.is_empty();
-        assert_eq!(Resolver::new(config).is_err(), empty);
+        // A sandboxed host can have no upstreams.
+        match snapshot() {
+            Ok(config) => assert!(!config.servers.is_empty()),
+            Err(error) => assert!(error.to_string().contains("no usable DNS servers")),
+        }
     }
 }

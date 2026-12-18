@@ -20,15 +20,36 @@ use std::{
 pub use hickory_resolver::net::NetError as ResolveError;
 
 #[cfg(any(target_os = "ios", target_os = "macos"))]
-mod apple;
+pub mod apple;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone)]
 pub struct ResolverConfig {
     /// Each upstream accepts UDP and TCP on the same port.
     pub servers: Vec<SocketAddr>,
+}
+
+impl ResolverConfig {
+    /// Snapshot plain DNS servers before changing the host's DNS settings.
+    /// Rebuild on network changes. Split DNS and encrypted DNS are not preserved.
+    /// Returns an error if discovery is unsupported or no upstream is usable.
+    pub fn from_system() -> Result<Self, ResolveError> {
+        #[cfg(target_os = "linux")]
+        {
+            Ok(linux::snapshot()?.config)
+        }
+        #[cfg(any(target_os = "ios", target_os = "macos"))]
+        {
+            apple::snapshot()
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "ios", target_os = "macos")))]
+        {
+            Err("system DNS discovery is unsupported on this platform".into())
+        }
+    }
 }
 
 /// Clones share Hickory's connection pool and TTL cache.
@@ -38,22 +59,9 @@ pub struct Resolver {
 }
 
 impl Resolver {
-    /// Snapshot plain DNS servers before changing the host's DNS settings.
-    /// Rebuild on network changes. Split DNS and encrypted DNS are not preserved.
-    /// Returns an error if discovery is unsupported or no upstream is usable.
+    /// Build a resolver from a one-time system DNS snapshot.
     pub fn from_system_config() -> Result<Self, ResolveError> {
-        #[cfg(target_os = "linux")]
-        {
-            Ok(linux::snapshot(None)?.resolver)
-        }
-        #[cfg(any(target_os = "ios", target_os = "macos"))]
-        {
-            Self::new(apple::system_config()?)
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "ios", target_os = "macos")))]
-        {
-            Err("system DNS discovery is unsupported on this platform".into())
-        }
+        Self::new(ResolverConfig::from_system()?)
     }
 
     /// Use only the configured servers, without system search domains or hosts overrides.

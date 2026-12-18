@@ -1,12 +1,12 @@
 //! Linux system DNS discovery for hosts that also manage tunnel DNS.
-use super::{ResolveError, Resolver, ResolverConfig};
+use super::{ResolveError, ResolverConfig};
 use std::{
     fs, io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
 };
 
 pub struct Snapshot {
-    pub resolver: Resolver,
+    pub config: ResolverConfig,
     pub source: DnsSource,
 }
 
@@ -18,18 +18,16 @@ pub enum DnsSource {
     Mixed,
 }
 
-/// Read the system DNS configuration once. On restart, pass the previous
-/// tunnel's DNS address to exclude it while resolved removes the old link.
-pub fn snapshot(exclude: Option<IpAddr>) -> Result<Snapshot, ResolveError> {
-    let (servers, source) = upstreams(exclude, |path| fs::read_to_string(path))?;
+/// Read plain DNS upstreams and identify how the system routes DNS.
+pub fn snapshot() -> Result<Snapshot, ResolveError> {
+    let (servers, source) = upstreams(|path| fs::read_to_string(path))?;
     Ok(Snapshot {
-        resolver: Resolver::new(ResolverConfig { servers })?,
+        config: ResolverConfig { servers },
         source,
     })
 }
 
 fn upstreams(
-    exclude: Option<IpAddr>,
     read: impl Fn(&str) -> io::Result<String>,
 ) -> Result<(Vec<SocketAddr>, DnsSource), ResolveError> {
     let mut conf =
@@ -48,10 +46,8 @@ fn upstreams(
             format!("found 127.0.0.53 but cannot read /run/systemd/resolve/resolv.conf: {e}")
         })?;
     }
-    let exclude = exclude.map(|ip| ip.to_canonical());
     let servers: Vec<_> = nameservers(&conf)
         .filter_map(parse_ip)
-        .filter(|ip| Some(*ip) != exclude)
         .filter(|ip| !ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast())
         .filter(|ip| !matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local()))
         .map(|ip| SocketAddr::new(ip, 53))
@@ -101,7 +97,7 @@ mod tests {
 
     #[test]
     fn plain_resolv_conf_uses_non_loopback_servers() {
-        let (servers, source) = upstreams(None, |path| {
+        let (servers, source) = upstreams(|path| {
             assert_eq!(path, "/etc/resolv.conf");
             Ok("nameserver 127.0.0.1\nnameserver 192.0.2.1\nnameserver 2001:db8::1".into())
         })
@@ -117,23 +113,27 @@ mod tests {
     }
 
     #[test]
-    fn resolved_uses_only_upstreams_and_skips_previous_tun() {
-        let previous = IpAddr::V4(Ipv4Addr::new(198, 18, 0, 2));
-        let (servers, source) = upstreams(Some(previous), |path| match path {
+    fn resolved_reports_all_usable_upstreams() {
+        let (servers, source) = upstreams(|path| match path {
             "/etc/resolv.conf" => Ok("nameserver 127.0.0.53\nnameserver 192.0.2.1".into()),
-            "/run/systemd/resolve/resolv.conf" => Ok(format!(
-                "nameserver {previous}
+            "/run/systemd/resolve/resolv.conf" => Ok("nameserver ::ffff:198.18.0.2
                  nameserver 127.0.0.53
                  nameserver ::1
                  nameserver ::ffff:127.0.0.53
                  nameserver fe80::1
                  nameserver 192.0.2.2"
-            )),
+                .into()),
             _ => unreachable!(),
         })
         .unwrap();
         assert_eq!(source, DnsSource::Mixed);
-        assert_eq!(servers, ["192.0.2.2:53".parse::<SocketAddr>().unwrap()]);
+        assert_eq!(
+            servers,
+            [
+                "198.18.0.2:53".parse::<SocketAddr>().unwrap(),
+                "192.0.2.2:53".parse().unwrap()
+            ]
+        );
     }
 
     #[test]
@@ -142,7 +142,7 @@ mod tests {
             ("", DnsSource::ResolvedStub),
             ("nameserver fe80::1%eth0", DnsSource::Mixed),
         ] {
-            let (_, source) = upstreams(None, |path| match path {
+            let (_, source) = upstreams(|path| match path {
                 "/etc/resolv.conf" => Ok(format!("nameserver 127.0.0.53 # local stub\n{extra}")),
                 "/run/systemd/resolve/resolv.conf" => Ok("nameserver 192.0.2.2".into()),
                 _ => unreachable!(),
@@ -153,11 +153,10 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_tunnel_alone_cannot_supply_system_dns() {
-        let previous = "198.18.0.2".parse().unwrap();
-        let result = upstreams(Some(previous), |path| match path {
+    fn resolved_with_only_loopback_is_unusable() {
+        let result = upstreams(|path| match path {
             "/etc/resolv.conf" => Ok("nameserver 127.0.0.53".into()),
-            "/run/systemd/resolve/resolv.conf" => Ok("nameserver ::ffff:198.18.0.2".into()),
+            "/run/systemd/resolve/resolv.conf" => Ok("nameserver ::ffff:127.0.0.53".into()),
             _ => unreachable!(),
         });
         assert!(result.is_err());
@@ -165,7 +164,7 @@ mod tests {
 
     #[test]
     fn missing_resolved_upstreams_never_fall_back_to_stub() {
-        let result = upstreams(None, |path| match path {
+        let result = upstreams(|path| match path {
             "/etc/resolv.conf" => Ok("nameserver 127.0.0.53\nnameserver 192.0.2.1".into()),
             _ => Err(std::io::ErrorKind::NotFound.into()),
         });

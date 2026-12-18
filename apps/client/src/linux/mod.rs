@@ -20,7 +20,15 @@ pub struct Host {
 impl Host {
     pub fn system_resolver(&mut self) -> Result<Resolver, ResolveError> {
         self.can_setup_dns = false;
-        let snapshot = linux::snapshot(self.previous_dns)?;
+        let snapshot = linux::snapshot()?;
+        if snapshot
+            .config
+            .servers
+            .iter()
+            .any(|s| Some(s.ip()) == self.previous_dns)
+        {
+            return Err("system DNS still points to the previous TUN".into());
+        }
         self.can_setup_dns = snapshot.source == DnsSource::ResolvedStub;
         match snapshot.source {
             DnsSource::ResolvConf => info!(
@@ -33,7 +41,7 @@ impl Host {
                 "mixed DNS servers including 127.0.0.53 in /etc/resolv.conf, using systemd-resolved upstreams only and skipping automatic DNS setup"
             ),
         }
-        Ok(snapshot.resolver)
+        Resolver::new(snapshot.config)
     }
 
     pub async fn prepare(
