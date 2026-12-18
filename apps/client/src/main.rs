@@ -1,7 +1,8 @@
 //! Desktop host for a single JS configuration. Platform policy lives here.
 #[cfg_attr(target_os = "linux", path = "linux/mod.rs")]
+#[cfg_attr(target_os = "macos", path = "macos/mod.rs")]
 mod platform;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod tun;
 
 use anyhow::{ensure, Context, Result};

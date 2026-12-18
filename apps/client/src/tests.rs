@@ -53,7 +53,7 @@ async fn rejects_stale_dns_before_running_setup() {
         .unwrap();
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn rejects_default_routes_before_creating_a_tun() {
     for prefix in [r#"ipv4: "0.0.0.0/0""#, r#"ipv6: "::/0""#] {
