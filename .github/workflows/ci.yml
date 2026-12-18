@@ -27,6 +27,17 @@ jobs:
         run: cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
       - name: cargo test
         run: cargo test --workspace --locked -- --include-ignored
+      - name: Client proxy integration
+        shell: bash
+        run: |
+          cargo build --locked -p dandelion
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }} apps/client/tests/cli.py target/debug/dandelion
+      - name: Client TUN and network restart in an isolated namespace
+        if: runner.os == 'Linux'
+        run: sudo -n unshare --net python3 apps/client/tests/cli.py target/debug/dandelion --tun
+      - name: Client utun routes, DNS and relaunch
+        if: runner.os == 'macOS'
+        run: sudo -n python3 apps/client/tests/cli.py target/debug/dandelion --tun
 
   build_gateway:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
