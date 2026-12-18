@@ -589,6 +589,9 @@ async fn shutdown_releases_inbounds_and_active_tasks_before_restart() {
             });
             run_until_shutdown(routing, Some(inbound), proxies, async {
                 stopped.await.unwrap();
+                // The host can await per-link DNS cleanup before the TUN disappears.
+                tokio::task::yield_now().await;
+                assert!(!host.tx.is_closed());
             })
             .await
             .unwrap();

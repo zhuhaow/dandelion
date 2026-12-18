@@ -80,8 +80,9 @@ alone or mixed with other nameservers. The host owns the restart policy.
 3. Await `dandelion_client::run_until_shutdown(config.routing, tun, proxies, stop)`
    directly on Tokio with at least one inbound. The client future is `!Send`.
    Pass a `stop` future that resolves to `()` when the host wants to stop.
-   The client owns a private `LocalSet` and cancels active transfers on
-   shutdown. Once the call returns, the host can restore network settings,
+   Undo any per-link DNS changes inside that future while the TUN is
+   still open. The client cancels active transfers and drops its private
+   `LocalSet` before returning. The host can then take a new snapshot,
    reload the configuration and rebind the ports.
 
 Use trusted scripts. Each configuration owns a QuickJS runtime with a 16 MiB
