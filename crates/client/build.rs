@@ -7,8 +7,8 @@ fn main() {
     generate_bindings(&os);
     #[cfg(not(target_os = "macos"))]
     assert!(
-        os != "ios",
-        "building for iOS requires a macOS host with Xcode"
+        !matches!(os.as_str(), "ios" | "macos"),
+        "building for iOS or macOS requires a macOS host with Xcode"
     );
 }
 
@@ -18,7 +18,6 @@ fn generate_bindings(os: &str) {
 
     let sdk = match (os, env::var("CARGO_CFG_TARGET_ABI").as_deref()) {
         ("ios", Ok("sim")) => "iphonesimulator",
-        // Exercise the same resolver code in macOS unit tests.
         ("macos", _) | ("ios", Ok("macabi")) => "macosx",
         ("ios", _) => "iphoneos",
         _ => return,

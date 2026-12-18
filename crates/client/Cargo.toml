@@ -25,10 +25,6 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "sync", "time", "rt", "macros"] }
 tracing.workspace = true
 
-# Hickory's Apple system resolver uses SCDynamicStore, unavailable on iOS.
-[target.'cfg(not(target_os = "ios"))'.dependencies]
-hickory-resolver = { workspace = true, features = ["system-config"] }
-
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 

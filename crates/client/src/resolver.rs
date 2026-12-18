@@ -19,8 +19,10 @@ use std::{
 
 pub use hickory_resolver::net::NetError as ResolveError;
 
-#[cfg(any(target_os = "ios", all(test, target_os = "macos")))]
-mod ios;
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+mod apple;
+#[cfg(target_os = "linux")]
+pub mod linux;
 #[cfg(test)]
 mod tests;
 
@@ -36,25 +38,29 @@ pub struct Resolver {
 }
 
 impl Resolver {
-    /// Snapshot the network's DNS configuration before installing TUN DNS.
-    /// Rebuild on network changes. A local stub may itself follow system DNS
-    /// changes, so its address alone does not guarantee loop-free resolution.
-    /// On iOS this snapshots plain DNS servers, without per-domain or encrypted DNS settings.
+    /// Snapshot plain DNS servers before changing the host's DNS settings.
+    /// Rebuild on network changes. Split DNS and encrypted DNS are not preserved.
+    /// Returns an error if discovery is unsupported or no upstream is usable.
     pub fn from_system_config() -> Result<Self, ResolveError> {
-        #[cfg(target_os = "ios")]
+        #[cfg(target_os = "linux")]
         {
-            Self::new(ios::system_config()?)
+            Ok(linux::snapshot(None)?.resolver)
         }
-
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(any(target_os = "ios", target_os = "macos"))]
         {
-            let (config, options) = hickory_resolver::system_conf::read_system_conf()?;
-            Self::build(config, options)
+            Self::new(apple::system_config()?)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "ios", target_os = "macos")))]
+        {
+            Err("system DNS discovery is unsupported on this platform".into())
         }
     }
 
     /// Use only the configured servers, without system search domains or hosts overrides.
     pub fn new(config: ResolverConfig) -> Result<Self, ResolveError> {
+        if config.servers.is_empty() {
+            return Err("no DNS servers configured".into());
+        }
         let mut servers = Vec::with_capacity(config.servers.len());
         for addr in config.servers {
             if addr.port() == 0 || addr.ip().is_unspecified() || addr.ip().is_multicast() {
@@ -71,17 +77,11 @@ impl Resolver {
         }
         let mut options = ResolverOpts::default();
         options.use_hosts_file = ResolveHosts::Never;
-        Self::build(HickoryConfig::from_name_servers(servers), options)
-    }
-
-    fn build(config: HickoryConfig, mut options: ResolverOpts) -> Result<Self, ResolveError> {
-        if config.name_servers().is_empty() {
-            return Err("no DNS servers configured".into());
-        }
         options.ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
         // Keep a silent address family from holding up the other for too long.
         options.timeout = Duration::from_secs(2);
         options.attempts = 1; // Hickory counts retries after the initial attempt.
+        let config = HickoryConfig::from_name_servers(servers);
         let mut builder =
             TokioResolver::builder_with_config(config, TokioRuntimeProvider::default());
         *builder.options_mut() = options;
