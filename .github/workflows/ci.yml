@@ -190,8 +190,18 @@ jobs:
     needs: [check_rust, build_binaries]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: gateway
+            snap: dandelion-gateway
+            credential: SNAPCRAFT_STORE_CREDENTIALS
+          - app: client
+            snap: dandelion
+            credential: CLIENT_SNAPCRAFT_STORE_CREDENTIALS
     concurrency:
-      group: publish-gateway-snap
+      group: publish-${{ matrix.app }}-snap
       queue: max
     steps:
       - uses: actions/checkout@v7
@@ -202,19 +212,19 @@ jobs:
           pattern: binaries-*-unknown-linux-musl
           merge-multiple: true
           path: dist
-      - name: Pack Gateway snaps
+      - name: Pack ${{ matrix.app }} snaps
         run: |
           sudo apt-get update
           sudo apt-get install -y snapd squashfs-tools
-          bash .github/scripts/build-snap.sh
-      - name: Publish Gateway snaps to edge
+          bash .github/scripts/build-snap.sh ${{ matrix.app }}
+      - name: Publish ${{ matrix.app }} snaps to edge
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets[matrix.credential] }}
         run: |
           if [[ -z $SNAPCRAFT_STORE_CREDENTIALS ]]; then
-            echo "Skipping Snap Store upload without SNAPCRAFT_STORE_CREDENTIALS"
+            echo "Skipping Snap Store upload without ${{ matrix.credential }}"
             exit 0
           fi
           main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
@@ -225,5 +235,5 @@ jobs:
 
           sudo snap install snapcraft --classic
           for arch in amd64 arm64; do
-            /snap/bin/snapcraft upload "dist/dandelion-gateway_$arch.snap" --release=edge
+            /snap/bin/snapcraft upload "dist/${{ matrix.snap }}_$arch.snap" --release=edge
           done

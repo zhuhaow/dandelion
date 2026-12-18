@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+
+config="$SNAP_COMMON/config.mjs"
+if [ ! -e "$config" ] && [ ! -L "$config" ]; then
+    umask 077
+    cat "$SNAP/config.example.mjs" > "$config"
+fi

@@ -1,2 +1,2 @@
 *.sh text eol=lf
-apps/gateway/snap/hooks/* text eol=lf
+apps/*/snap/hooks/* text eol=lf

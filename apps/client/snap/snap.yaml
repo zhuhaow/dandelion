@@ -1,0 +1,21 @@
+name: dandelion
+version: "edge.@COMMIT@"
+summary: Programmable network proxy with JavaScript routing
+description: |
+  Route traffic directly or through a Dandelion gateway using a JavaScript
+  configuration. Supports HTTP and SOCKS5 proxies and a dual-stack TUN.
+license: MIT
+base: core24
+grade: devel
+confinement: strict
+architectures: ["@ARCH@"]
+
+apps:
+  dandelion:
+    command: dandelion
+    plugs: [network, network-bind, network-control]
+  client:
+    command: dandelion --config $SNAP_COMMON/config.mjs
+    daemon: simple
+    install-mode: disable
+    plugs: [network, network-bind, network-control]

@@ -135,6 +135,41 @@ For a TUN in the container's network namespace, keep `inbound.tun(...)`
 and replace the user option with `--user 0:0 --cap-add NET_ADMIN --device /dev/net/tun`.
 This leaves host routing and DNS unchanged.
 
+### Snap
+
+On a fresh install, the service is disabled and the install hook copies
+the JS example to a private file.
+
+```sh
+sudo snap install dandelion --edge
+```
+
+Refreshing from the legacy Rune snap stops the old service. The install
+hook only runs on first install. After refreshing, copy the JS example
+if you haven't created `config.mjs` yet.
+
+```sh
+config=/var/snap/dandelion/common/config.mjs
+if [ ! -e "$config" ]; then
+  sudo install -m 600 /snap/dandelion/current/config.example.mjs "$config"
+fi
+```
+
+For both installation paths, edit the script before starting the service.
+Only use trusted scripts because the service runs as root. For proxy-only
+use, remove the TUN call and skip the `network-control` connection.
+
+```sh
+sudoedit /var/snap/dandelion/common/config.mjs
+sudo dandelion --check -c /var/snap/dandelion/common/config.mjs
+sudo snap connect dandelion:network-control
+sudo snap start --enable dandelion.client
+```
+
+If snapd blocks the systemd-resolved D-Bus calls, `trySetupDNS` logs a
+warning and the client keeps running. Check `sudo snap logs -f dandelion.client`
+for the TUN DNS addresses to use manually while the client is running.
+
 ## Gateway
 
 ### Build from source
@@ -231,30 +266,36 @@ cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
 cargo test --workspace --locked -- --include-ignored
 ```
 
-To package both Linux musl archives built from the current commit, put them
-in `dist/` and run the following with `snap` and `squashfs-tools` installed.
+To package snaps, put the amd64 and arm64 Linux musl archives for the
+selected app in `dist/`. Run with `snap` and `squashfs-tools` installed.
 
 ```sh
-GITHUB_SHA=$(git rev-parse HEAD) bash .github/scripts/build-snap.sh
+GITHUB_SHA=$(git rev-parse HEAD) bash .github/scripts/build-snap.sh client
+GITHUB_SHA=$(git rev-parse HEAD) bash .github/scripts/build-snap.sh gateway
 ```
 
-CI builds both snaps after checks and builds pass on `main`. Without the
-`SNAPCRAFT_STORE_CREDENTIALS` Actions secret, CI skips the upload.
+CI repackages the same static binaries for Docker and Snap after checks
+and builds pass on `main`. Each snap has a separate Actions secret.
+If a secret is missing, CI skips only that snap's upload.
 
-To enable publishing, register `dandelion-gateway` once with the Snap Store
-publisher account (`snapcraft login`, then `snapcraft register dandelion-gateway`).
-From this repository, use [Snapcraft export-login](https://ubuntu.com/docs/snapcraft/9/reference/commands/export-login/)
-and the authenticated GitHub CLI to create or rotate the secret. The credential
-covers all channels for this snap. CI publishes only to `edge`.
+| Snap | Actions secret |
+| --- | --- |
+| `dandelion` | `CLIENT_SNAPCRAFT_STORE_CREDENTIALS` |
+| `dandelion-gateway` | `SNAPCRAFT_STORE_CREDENTIALS` |
+
+For a registered snap, use [Snapcraft export-login](https://ubuntu.com/docs/snapcraft/9/reference/commands/export-login/)
+and the authenticated GitHub CLI to create or rotate the secret. Use the
+matching name and secret from the table. The credential covers all channels
+for this snap. CI publishes only to `edge`.
 
 ```sh
 (
   set -e
   dir=$(mktemp -d)
   trap 'rm -f "$dir/login" && rmdir "$dir"' EXIT
-  snapcraft export-login "$dir/login" --snaps=dandelion-gateway \
+  snapcraft export-login "$dir/login" --snaps=dandelion \
     --acls=package_access,package_push,package_release
-  gh secret set SNAPCRAFT_STORE_CREDENTIALS < "$dir/login"
+  gh secret set CLIENT_SNAPCRAFT_STORE_CREDENTIALS < "$dir/login"
 )
 ```
 
