@@ -20,6 +20,23 @@ The [client integration guide](crates/js/README.md) and
 interface. The host supplies the TUN device and manages system DNS and network
 changes.
 
+## Edge downloads
+
+[Download the edge pre-release](https://github.com/zhuhaow/dandelion/releases/tag/edge)
+for Linux (static musl), macOS or Windows. Choose `amd64` for Intel/AMD or
+`arm64` for ARM64, including Apple Silicon. The macOS and Windows binaries
+are unsigned. Linux hosts need system CA certificates for TLS.
+
+| Archive prefix | Executable | Included example |
+| --- | --- | --- |
+| `dandelion-<platform>` | `dandelion` | `config.example.mjs` |
+| `dandelion-gateway-<platform>` | `dandelion-gateway` | `gateway.example.toml` |
+
+CI updates `edge` in place after the checks and all six platform builds
+succeed on `main`. Each archive includes `LICENCE`. Verify your download
+against `SHA256SUMS` from the same build. Both executables report the
+source commit with `--version` in edge builds.
+
 ## Client CLI
 
 Copy the [example](crates/js/examples/config.mjs) to a private file outside
@@ -99,16 +116,6 @@ the user stops the client.
   Applications may still cache old addresses between runs.
 
 ## Gateway
-
-[Download the edge pre-release](https://github.com/zhuhaow/dandelion/releases/tag/edge)
-for Linux (static musl), macOS or Windows. Choose `amd64` for Intel/AMD or
-`arm64` for ARM64, including Apple Silicon. Each archive contains the executable,
-`gateway.example.toml` and `LICENCE`. Linux hosts need system CA certificates
-for ACME and HTTPS upstreams. The macOS and Windows downloads are unsigned.
-
-CI updates `edge` in place after the checks and all six builds succeed on
-`main`. Verify your download against `SHA256SUMS` from the same build.
-Run `dandelion-gateway --version` to see the source commit in an edge build.
 
 ### Build from source
 

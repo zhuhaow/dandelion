@@ -23,7 +23,12 @@ use tokio::{signal, time::sleep};
 use tracing::{info, warn};
 
 #[derive(Parser)]
-#[command(version, about = "Run a Dandelion JavaScript client configuration")]
+#[command(
+    version = option_env!("DANDELION_VERSION")
+        .filter(|v| !v.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION")),
+    about = "Run a Dandelion JavaScript client configuration"
+)]
 struct Args {
     #[arg(short, long, default_value = "config.mjs")]
     config: PathBuf,
