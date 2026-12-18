@@ -77,12 +77,15 @@ fn check_dns(system: &ResolverConfig, (v4, v6): TunDns) -> Result<()> {
 
 async fn load_config(
     source: &str,
-    snapshot: Option<ResolverConfig>,
+    mut snapshot: Option<ResolverConfig>,
     previous: Option<TunDns>,
 ) -> Result<Config> {
     // Setup itself can resolve a gateway. Never give it a stale TUN address.
     if let (Some(system), Some(old)) = (&snapshot, previous) {
-        check_dns(system, old)?;
+        if let Err(error) = check_dns(system, old) {
+            warn!(%error, "ignoring stale system DNS snapshot");
+            snapshot = None;
+        }
     }
     let resolver = snapshot
         .clone()
@@ -91,7 +94,7 @@ async fn load_config(
         .map(Rc::new);
     let config = Config::load(source, resolver).await?;
     // The script chooses the new prefixes, including on first startup.
-    if let (Some(system), Some(tun)) = (&snapshot, &config.tun) {
+    if let (true, Some(system), Some(tun)) = (config.used_system_dns, &snapshot, &config.tun) {
         check_dns(system, tun.fake_ip.dns_addresses())?;
     }
     Ok(config)

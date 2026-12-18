@@ -22,6 +22,8 @@ use tokio::{net::TcpListener, time::timeout};
 
 /// The host owns device creation and listener binding. No inbound is live yet.
 pub struct Config {
+    /// Setup obtained the host resolver via dns.system() or a default.
+    pub used_system_dns: bool,
     /// Ask the host to rebuild the client on network changes when supported.
     pub try_monitor_network_change: bool,
     pub routing: Routing<JsRouter>,
@@ -77,6 +79,7 @@ impl Config {
             ids,
         };
         Ok(Self {
+            used_system_dns: setup.used_system_dns.get(),
             try_monitor_network_change,
             routing: Routing::new(router, outbounds),
             tun: setup.tun.into_inner(),

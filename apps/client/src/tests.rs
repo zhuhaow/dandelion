@@ -34,10 +34,10 @@ async fn refuses_the_entire_snapshot_if_any_server_is_tun_dns() {
 }
 
 #[tokio::test]
-async fn rejects_stale_dns_before_running_setup() {
+async fn stale_dns_is_unavailable_during_setup() {
     let old = ("192.0.2.2".parse().unwrap(), "fd01::2".parse().unwrap());
     let err = load_config(
-        "throw new Error()",
+        "export default ({dns}) => { dns.system(); return {route: () => null}; }",
         Some(snapshot("[fd01::2]:53")),
         Some(old),
     )
@@ -45,10 +45,30 @@ async fn rejects_stale_dns_before_running_setup() {
     .err()
     .expect("stale system DNS");
     assert!(
-        err.to_string().contains("system DNS points to TUN DNS"),
-        "{err}"
+        format!("{err:#}").contains("system DNS unavailable"),
+        "{err:#}"
     );
     load_config(SCRIPT, Some(snapshot("192.0.2.3:53")), Some(old))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn manual_tun_dns_allows_explicit_upstreams_on_start_and_restart() {
+    let script = r#"
+        export default ({ dns, inbound, outbound }) => {
+            const resolver = dns.udp({ servers: ["192.0.2.53"] });
+            inbound.tun({ resolver });
+            const direct = outbound.direct({ resolver });
+            return { route: () => direct, tryMonitorNetworkChange: true };
+        };
+    "#;
+    let system = snapshot("198.18.0.2:53");
+    let first = load_config(script, Some(system.clone()), None)
+        .await
+        .unwrap();
+    let previous = first.tun.unwrap().fake_ip.dns_addresses();
+    load_config(script, Some(system), Some(previous))
         .await
         .unwrap();
 }

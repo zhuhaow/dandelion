@@ -52,10 +52,11 @@ systemd-resolved stub at `127.0.0.53`, only the upstreams in
 These snapshots do not preserve split DNS. If no snapshot is available
 (including on Windows), replace `dns.system()` in the example with
 `dns.udp({ servers: ["192.0.2.1"] })` using a reachable upstream address.
-Avoid local stubs that forward back to the TUN. The CLI rejects the entire
-snapshot if any server matches either TUN DNS address. On restart it
-checks the old addresses before running JS and the new ones before
-creating the device.
+Avoid local stubs that forward back to the TUN. On restart the CLI withholds
+the entire system DNS snapshot if any server matches a previous TUN DNS
+address. If setup uses system DNS, the CLI also checks it against the new
+TUN DNS addresses before creating the device. Scripts using only explicit
+upstreams can restart with system DNS manually pointed at the TUN.
 
 Both optional host features default to off. If a request fails the CLI
 warns and continues. Other startup errors cause an immediate exit on

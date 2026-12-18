@@ -12,7 +12,7 @@ use rquickjs::JsLifetime;
 use rustls::{pki_types::ServerName, ClientConfig};
 use rustls_platform_verifier::BuilderVerifierExt;
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     net::IpAddr,
     rc::Rc,
     sync::Arc,
@@ -21,6 +21,7 @@ use std::{
 #[derive(Default, JsLifetime)]
 pub(super) struct Setup {
     system: Option<Rc<Resolver>>,
+    pub used_system_dns: Cell<bool>,
     outbounds: RefCell<Vec<Registration>>,
     pub tun: OnceCell<TunConfig>,
     pub proxies: RefCell<Vec<ProxyConfig>>,
@@ -40,9 +41,11 @@ impl Setup {
     }
 
     pub fn system(&self) -> Result<Rc<Resolver>> {
-        self.system.clone().context(
+        let resolver = self.system.clone().context(
             "system DNS unavailable, configure a resolver with dns.udp({ servers: [...] })",
-        )
+        )?;
+        self.used_system_dns.set(true);
+        Ok(resolver)
     }
 
     pub fn register(&self, outbound: Registration) -> usize {
