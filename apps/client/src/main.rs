@@ -12,7 +12,7 @@ use dandelion_client::{
     routing::Routing,
     run_until_shutdown, ProxyInbound, TunInbound,
 };
-use dandelion_js::{Config, JsRouter};
+use dandelion_js::{Config, JsRouter, ResourceManager};
 use std::{
     net::{Ipv4Addr, Ipv6Addr},
     path::PathBuf,
@@ -43,13 +43,70 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .init();
-    let source = std::fs::read_to_string(args.config).context("reading JS configuration")?;
+    let source = std::fs::read_to_string(&args.config).context("reading JS configuration")?;
     if args.check {
         Config::check_syntax(&source).await?;
         println!("JavaScript syntax is valid");
         return Ok(());
     }
+    // Resolve local files relative to the script, including after a restart.
+    if let Some(dir) = args
+        .config
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+    {
+        std::env::set_current_dir(dir).context("entering JS configuration directory")?;
+    }
     run(&source).await
+}
+
+#[cfg(windows)]
+fn cache_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("Dandelion/Cache"))
+}
+
+#[cfg(not(windows))]
+fn cache_dir() -> Option<PathBuf> {
+    // sudo can preserve the invoking user's HOME and XDG_CACHE_HOME.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    // SAFETY: geteuid has no preconditions.
+    let root = unsafe { libc::geteuid() == 0 };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let root = false;
+    cache_dir_for(root, std::env::home_dir(), |key| {
+        std::env::var_os(key).map(PathBuf::from)
+    })
+}
+
+#[cfg(not(windows))]
+fn cache_dir_for(
+    root: bool,
+    home: Option<PathBuf>,
+    env: impl Fn(&str) -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    let home = home.filter(|dir| dir.is_absolute());
+    if cfg!(target_os = "macos") {
+        let base = if root {
+            PathBuf::from("/var/root")
+        } else {
+            home?
+        };
+        return Some(base.join("Library/Caches/Dandelion"));
+    }
+
+    let absolute = |key| env(key).filter(|dir| dir.is_absolute());
+    // snapd also provides a per-user directory when running as root.
+    if let Some(common) = absolute("SNAP_USER_COMMON").or_else(|| absolute("SNAP_COMMON")) {
+        return Some(common.join("cache"));
+    }
+    if root {
+        return Some("/var/cache/dandelion".into());
+    }
+    let base = absolute("XDG_CACHE_HOME").or_else(|| home.map(|dir| dir.join(".cache")))?;
+    Some(base.join("dandelion"))
 }
 
 async fn stop_signal() -> Result<()> {
@@ -97,7 +154,7 @@ async fn load_config(
         .map(Resolver::new)
         .transpose()?
         .map(Rc::new);
-    let config = Config::load(source, resolver).await?;
+    let config = Config::load(source, resolver, cache_dir().as_deref()).await?;
     // The script chooses the new prefixes, including on first startup.
     if let (true, Some(system), Some(tun)) = (config.used_system_dns, &snapshot, &config.tun) {
         check_dns(system, tun.fake_ip.dns_addresses())?;
@@ -107,6 +164,7 @@ async fn load_config(
 
 struct Client {
     routing: Routing<JsRouter>,
+    resources: ResourceManager,
     proxies: Vec<ProxyInbound>,
     tun: Option<TunInbound>,
     tun_dns: Option<TunDns>,
@@ -139,6 +197,7 @@ async fn startup(
         .await?;
     Ok(Client {
         routing: config.routing,
+        resources: config.resources,
         proxies,
         tun,
         tun_dns,
@@ -175,6 +234,7 @@ async fn run(source: &str) -> Result<()> {
             tokio::select! {
                 biased;
                 result = &mut stop => stopped = result,
+                result = client.resources.run() => stopped = result,
                 () = host.wait_for_change() => network_changed = true,
             }
             host.shutdown().await;

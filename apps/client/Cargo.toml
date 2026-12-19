@@ -16,6 +16,7 @@ tracing-subscriber.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 async-trait.workspace = true
+libc.workspace = true
 tun-rs = { version = "2.8.21", default-features = false, features = ["async_tokio"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -24,7 +25,6 @@ system-configuration = "0.8"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 futures-util = { workspace = true, features = ["std"] }
-libc.workspace = true
 rtnetlink = "0.24"
 zbus = { version = "6.7", default-features = false, features = ["tokio", "proxy"] }
 

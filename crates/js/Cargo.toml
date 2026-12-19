@@ -7,17 +7,36 @@ authors.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+base64.workspace = true
+bytes.workspace = true
 dandelion-client.workspace = true
 dandelion-core.workspace = true
+flate2 = "1.1"
+http-body-util.workspace = true
+http.workspace = true
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
 rquickjs = { version = "0.15.0", features = ["futures", "macro"] }
-rustls.workspace = true
 rustls-platform-verifier.workspace = true
-tokio = { workspace = true, features = ["net", "time", "macros", "sync"] }
+rustls.workspace = true
+tar = { version = "0.4", default-features = false }
+tempfile.workspace = true
+time = "0.3"
+tokio = { workspace = true, features = ["fs", "io-util", "net", "rt", "time", "macros", "sync"] }
+tokio-rustls.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+maxminddb = "0.33"
+
+[target.'cfg(not(windows))'.dependencies]
+maxminddb = { version = "0.33", features = ["mmap"] }
 
 # QuickJS ships pre-generated bindings for macOS, but not iOS.
 [target.'cfg(target_os = "ios")'.dependencies]
 rquickjs = { version = "0.15.0", features = ["bindgen"] }
 
 [dev-dependencies]
+rcgen.workspace = true
 hickory-proto.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

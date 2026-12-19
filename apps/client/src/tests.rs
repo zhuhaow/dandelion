@@ -4,6 +4,45 @@ use tokio::{
     time::{timeout, Instant},
 };
 
+#[cfg(not(windows))]
+#[test]
+fn root_cache_ignores_inherited_user_directories() {
+    let home = Some(PathBuf::from("/home/test"));
+    let env = |key: &str| (key == "XDG_CACHE_HOME").then(|| PathBuf::from("/custom"));
+    let (root, user) = if cfg!(target_os = "macos") {
+        (
+            "/var/root/Library/Caches/Dandelion",
+            "/home/test/Library/Caches/Dandelion",
+        )
+    } else {
+        ("/var/cache/dandelion", "/custom/dandelion")
+    };
+    assert_eq!(cache_dir_for(true, home.clone(), env), Some(root.into()));
+    assert_eq!(cache_dir_for(false, home, env), Some(user.into()));
+    assert_eq!(
+        cache_dir_for(false, Some("relative".into()), |_| None),
+        None
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn snap_cache_takes_precedence_even_for_root() {
+    let env = |key: &str| match key {
+        "SNAP_USER_COMMON" => Some("/user".into()),
+        "SNAP_COMMON" => Some("/shared".into()),
+        _ => None,
+    };
+    for root in [true, false] {
+        assert_eq!(cache_dir_for(root, None, env), Some("/user/cache".into()));
+    }
+    let shared = |key: &str| (key == "SNAP_COMMON").then(|| "/shared".into());
+    assert_eq!(
+        cache_dir_for(true, None, shared),
+        Some("/shared/cache".into())
+    );
+}
+
 const SCRIPT: &str = r#"
     export default ({ inbound, outbound }) => {
         inbound.tun({ fakeIp: { ipv6: "fd00::/64" } });

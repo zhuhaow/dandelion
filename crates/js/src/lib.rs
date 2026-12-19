@@ -2,8 +2,12 @@
 //! See the crate README for the script API and the host's startup sequence.
 
 mod api;
+mod geoip;
+mod resource;
 mod runtime;
 mod setup;
+
+pub use resource::ResourceManager;
 
 use anyhow::{Context, Result};
 use api::Choice;
@@ -17,7 +21,7 @@ use dandelion_client::{
 use rquickjs::{promise::MaybePromise, Exception, Function, Module, Persistent, Value};
 use runtime::Runtime;
 use setup::Setup;
-use std::{io, net::SocketAddr, rc::Rc};
+use std::{io, net::SocketAddr, path::Path, rc::Rc};
 use tokio::{net::TcpListener, time::timeout};
 
 /// The host owns device creation and listener binding. No inbound is live yet.
@@ -27,6 +31,8 @@ pub struct Config {
     /// Ask the host to rebuild the client on network changes when supported.
     pub try_monitor_network_change: bool,
     pub routing: Routing<JsRouter>,
+    /// Drive alongside the client to refresh remote data.
+    pub resources: ResourceManager,
     pub tun: Option<TunConfig>,
     pub proxies: Vec<ProxyConfig>,
 }
@@ -44,16 +50,18 @@ impl Config {
     /// Evaluate one ES module before changing system DNS. Pass a resolver snapshot
     /// from the host. With `None`, setup fails if it requests system DNS
     /// explicitly or through a default resolver.
-    pub async fn load(source: &str, system: Option<Rc<Resolver>>) -> Result<Self> {
-        timeout(runtime::TIMEOUT, Self::initialize(source, system))
-            .await
-            .context("configuration timed out during setup or gateway resolution")?
-    }
-
-    async fn initialize(source: &str, system: Option<Rc<Resolver>>) -> Result<Self> {
+    /// Local files use the process working directory. Only automatic downloads
+    /// require a host-provided cache directory.
+    pub async fn load(
+        source: &str,
+        system: Option<Rc<Resolver>>,
+        cache_dir: Option<&Path>,
+    ) -> Result<Self> {
+        let deadline = tokio::time::Instant::now() + runtime::TIMEOUT;
         let runtime = Runtime::new().await?;
-        let (handler, try_monitor_network_change, mut setup) = runtime
-            .execute(async |ctx| {
+        let (handler, try_monitor_network_change, mut setup) = tokio::time::timeout_at(
+            deadline,
+            runtime.execute(async |ctx| {
                 let (module, ready) = Module::declare(ctx.clone(), "config.mjs", source)?.eval()?;
                 ready.into_future::<()>().await?;
                 let init = module
@@ -68,11 +76,26 @@ impl Config {
                     .remove_userdata::<Setup>()?
                     .expect("setup was installed");
                 Ok((Persistent::save(&ctx, handler), monitor, setup))
-            })
-            .await
-            .context("JavaScript setup failed")?;
+            }),
+        )
+        .await
+        .context("configuration timed out during setup")?
+        .context("JavaScript setup failed")?;
 
-        let (outbounds, ids) = setup.build_outbounds().await?;
+        let (outbounds, ids) = tokio::time::timeout_at(deadline, setup.build_outbounds())
+            .await
+            .context("configuration timed out during gateway resolution")??;
+
+        let mut resources = ResourceManager::default();
+        let outbounds = Rc::new(outbounds);
+        geoip::prepare(
+            setup.databases.into_inner(),
+            cache_dir,
+            &outbounds,
+            &ids,
+            &mut resources,
+        )
+        .await?;
         let router = JsRouter {
             handler,
             runtime,
@@ -82,6 +105,7 @@ impl Config {
             used_system_dns: setup.used_system_dns.get(),
             try_monitor_network_change,
             routing: Routing::new(router, outbounds),
+            resources,
             tun: setup.tun.into_inner(),
             proxies: setup.proxies.into_inner(),
         })

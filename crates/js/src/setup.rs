@@ -18,11 +18,21 @@ use std::{
     sync::Arc,
 };
 
+pub(super) fn client_tls() -> Result<Arc<ClientConfig>> {
+    Ok(Arc::new(
+        ClientConfig::builder_with_provider(ring_provider())
+            .with_safe_default_protocol_versions()?
+            .with_platform_verifier()?
+            .with_no_client_auth(),
+    ))
+}
+
 #[derive(Default, JsLifetime)]
 pub(super) struct Setup {
     system: Option<Rc<Resolver>>,
     pub used_system_dns: Cell<bool>,
     outbounds: RefCell<Vec<Registration>>,
+    pub databases: RefCell<Vec<crate::geoip::Registration>>,
     pub tun: OnceCell<TunConfig>,
     pub proxies: RefCell<Vec<ProxyConfig>>,
 }
@@ -65,12 +75,7 @@ impl Setup {
                 Registration::Gateway(gateway) => {
                     let config = match &tls {
                         Some(config) => config,
-                        None => tls.insert(Arc::new(
-                            ClientConfig::builder_with_provider(ring_provider())
-                                .with_safe_default_protocol_versions()?
-                                .with_platform_verifier()?
-                                .with_no_client_auth(),
-                        )),
+                        None => tls.insert(client_tls()?),
                     };
                     Outbound::Gateway(gateway.build(self, config.clone()).await?)
                 }

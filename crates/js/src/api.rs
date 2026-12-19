@@ -1,4 +1,4 @@
-//! Native functions for the single setup call. Only resolver handles and
+//! Native functions for the single setup call. Resolver, GeoIP and
 //! route choices need to remain usable after the registration table is removed.
 use crate::{
     setup::{Gateway, Registration, Setup},
@@ -22,6 +22,7 @@ use rustls::pki_types::ServerName;
 use std::{
     net::{IpAddr, SocketAddr},
     rc::Rc,
+    time::Duration,
 };
 
 fn setup<'a>(ctx: &'a Ctx<'_>) -> Result<UserDataGuard<'a, Setup>> {
@@ -79,7 +80,12 @@ pub(super) fn create<'js>(ctx: &Ctx<'js>, system: Option<Rc<Resolver>>) -> Resul
     outbound.set("direct", Func::from(direct))?;
     outbound.set("gateway", Func::from(gateway))?;
 
+    let geoip = Object::new(ctx.clone())?;
+    geoip.set("country", Func::from(country))?;
+    geoip.set("open", Func::from(open_geoip))?;
+
     let api = Object::new(ctx.clone())?;
+    api.set("geoip", geoip)?;
     api.set("dns", dns)?;
     api.set("inbound", inbound)?;
     api.set("outbound", outbound)?;
@@ -126,6 +132,114 @@ fn udp_dns(ctx: Ctx, options: Object, _: Exhaustive) -> Result<JsResolver> {
     Ok(JsResolver {
         inner: Rc::new(inner),
     })
+}
+
+#[derive(Trace, JsLifetime)]
+#[rquickjs::class]
+struct Country {
+    #[qjs(skip_trace)]
+    database: crate::geoip::Database,
+}
+
+#[rquickjs::methods]
+impl Country {
+    fn lookup(&self, ctx: Ctx<'_>, ip: String, _end: Exhaustive) -> Result<Option<String>> {
+        let ip = ip
+            .parse::<IpAddr>()
+            .map_err(|_| Exception::throw_type(&ctx, "expected an IP address"))?;
+        self.database
+            .lookup(ip.to_canonical())
+            .map_err(|e| Exception::throw_message(&ctx, &e.to_string()))
+    }
+}
+
+fn register_country(state: &Setup, source: crate::geoip::Source) -> Country {
+    let database = crate::geoip::Database::default();
+    state
+        .databases
+        .borrow_mut()
+        .push(crate::geoip::Registration {
+            source,
+            database: database.clone(),
+        });
+    Country { database }
+}
+
+fn open_geoip(ctx: Ctx, file: String, _: Exhaustive) -> Result<Country> {
+    let state = setup(&ctx)?;
+    if !file.ends_with(".mmdb") || file.contains('\0') {
+        return Err(Exception::throw_type(&ctx, "expected an MMDB path"));
+    }
+    Ok(register_country(&state, crate::geoip::Source::Local(file)))
+}
+
+fn country(ctx: Ctx, options: Object, _: Exhaustive) -> Result<Country> {
+    use crate::geoip::{Provider, Source};
+    let state = setup(&ctx)?;
+    let provider = match options.get::<_, String>("provider")?.as_str() {
+        "db-ip" => {
+            check_keys(&options, &["provider", "via", "updateInterval"])?;
+            Provider::DbIp
+        }
+        "maxmind" => {
+            check_keys(
+                &options,
+                &[
+                    "provider",
+                    "via",
+                    "accountId",
+                    "licenseKey",
+                    "updateInterval",
+                ],
+            )?;
+            let account: String = options.get("accountId")?;
+            let key: String = options.get("licenseKey")?;
+            if account.is_empty()
+                || !account.bytes().all(|b| b.is_ascii_digit())
+                || key.trim().is_empty()
+            {
+                return Err(Exception::throw_type(&ctx, "invalid MaxMind credentials"));
+            }
+            Provider::MaxMind { account, key }
+        }
+        _ => {
+            return Err(Exception::throw_type(
+                &ctx,
+                "expected provider db-ip or maxmind",
+            ))
+        }
+    };
+    let via = options
+        .get::<_, Class<Choice>>("via")?
+        .borrow()
+        .index
+        .ok_or_else(|| Exception::throw_type(&ctx, "expected a download outbound"))?;
+    let seconds = number(&options, "updateInterval", 7 * 86400)?;
+    if seconds == 0 {
+        return Err(Exception::throw_range(
+            &ctx,
+            "updateInterval must be positive",
+        ));
+    }
+    let interval = Duration::from_secs(seconds.into());
+    if state.databases.borrow().iter().any(|entry| {
+        matches!(&entry.source,
+            Source::Download {provider: other, ..} if other.filename() == provider.filename()
+        )
+    }) {
+        return Err(Exception::throw_type(
+            &ctx,
+            "reuse the existing GeoIP provider handle",
+        ));
+    }
+    Ok(register_country(
+        &state,
+        Source::Download {
+            provider,
+            via,
+            interval,
+        },
+    ))
 }
 
 fn resolver(options: &Object) -> Result<Option<Rc<Resolver>>> {

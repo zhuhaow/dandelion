@@ -51,6 +51,19 @@ def running_client(binary, config):
         print(log.read_text(encoding="utf-8", errors="replace"))
 
 
+def check_local_geoip(binary, config):
+    # A malformed database distinguishes a successful open from a missing file.
+    (config.parent / "local.mmdb").write_bytes(b"invalid database")
+    config.write_text("""
+        export default ({geoip, reject}) => {
+            geoip.open("./local.mmdb");
+            return {route: () => reject};
+        }
+    """, encoding="utf-8")
+    result = subprocess.run([binary, "-c", config], capture_output=True, timeout=10)
+    assert result.returncode != 0 and b"metadata" in result.stderr.lower(), result.stderr
+
+
 def check_proxy(proxy):
     with socket.create_server(("127.0.0.1", 0)) as origin:
         origin.settimeout(5)
@@ -180,6 +193,8 @@ def main():
 
     with tempfile.TemporaryDirectory() as directory:
         config = Path(directory) / "test.mjs"
+        if not tun:
+            check_local_geoip(binary, config)
         config.write_text(f"""
             export default ({{ dns, inbound, outbound }}) => {{
                 const resolver = dns.udp({{ servers: ["192.0.2.53"] }});

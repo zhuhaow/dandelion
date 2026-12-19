@@ -28,9 +28,13 @@ fn resolver(server: SocketAddr) -> Rc<Resolver> {
 }
 
 async fn load(source: &str) -> Config {
-    Config::load(source, Some(resolver("127.0.0.1:53".parse().unwrap())))
-        .await
-        .unwrap()
+    Config::load(
+        source,
+        Some(resolver("127.0.0.1:53".parse().unwrap())),
+        None,
+    )
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
@@ -62,6 +66,7 @@ async fn registration_and_sync_closure() {
         }
     "#,
         Some(system.clone()),
+        None,
     )
     .await
     .unwrap();
@@ -139,7 +144,7 @@ async fn missing_system_dns_only_fails_when_requested() {
                 return {{route: () => reject}}
             }}"
         );
-        let err = Config::load(&script, None).await.err().expect(call);
+        let err = Config::load(&script, None, None).await.err().expect(call);
         let message = format!("{err:#}");
         assert!(
             message.contains("system DNS unavailable"),
@@ -159,6 +164,7 @@ async fn missing_system_dns_only_fails_when_requested() {
         }
         "#,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -176,6 +182,7 @@ async fn async_setup_lookup_and_route() {
             return {route: async host => (await resolver.lookup(host)).includes(ip) ? direct : reject}
         }
     "#,
+        None,
         None,
     )
     .await
@@ -227,7 +234,12 @@ async fn invalid_setup_fails_before_startup() {
         let script = format!(
             "export default ({{inbound,outbound,dns,reject}}) => {{ {body}; return {{route: () => reject}} }}"
         );
-        let result = Config::load(&script, Some(resolver("127.0.0.1:53".parse().unwrap()))).await;
+        let result = Config::load(
+            &script,
+            Some(resolver("127.0.0.1:53".parse().unwrap())),
+            None,
+        )
+        .await;
         let Some(err) = result.err() else {
             panic!("accepted {body}")
         };
@@ -241,7 +253,7 @@ async fn invalid_setup_fails_before_startup() {
         "export const x = 1",
         "import './other.js'",
     ] {
-        assert!(Config::load(source, None).await.is_err());
+        assert!(Config::load(source, None, None).await.is_err());
     }
 }
 
@@ -334,7 +346,7 @@ async fn microtask_errors_include_the_cause() {
         queueMicrotask(() => { throw new Error("setup job failed") })
         return {route: () => reject}
     }"#;
-    let error = Config::load(script, None).await.err().unwrap();
+    let error = Config::load(script, None, None).await.err().unwrap();
     assert!(
         format!("{error:#}").contains("setup job failed"),
         "{error:#}"
@@ -368,7 +380,7 @@ async fn microtask_errors_include_the_cause() {
 async fn setup_timeout_releases_the_resolver() {
     let system = resolver("127.0.0.1:53".parse().unwrap());
     let script = "export default ({dns}) => { dns.system(); return new Promise(() => {}) }";
-    let err = Config::load(script, Some(system.clone()))
+    let err = Config::load(script, Some(system.clone()), None)
         .await
         .err()
         .unwrap();
@@ -435,6 +447,7 @@ async fn check_order(order: &[usize], cancel_first: usize) {
         }
     "#,
         Some(resolver(socket.local_addr().unwrap())),
+        None,
     )
     .await
     .unwrap();
@@ -502,7 +515,7 @@ async fn gateway_resolution_is_covered_by_the_setup_timeout() {
             return {route: () => gateway}
         }
     "#;
-    let config = Config::load(script, Some(system.clone()));
+    let config = Config::load(script, Some(system.clone()), None);
     tokio::pin!(config);
     tokio::select! {
         _ = &mut config => panic!("gateway resolved before DNS replied"),
@@ -525,7 +538,7 @@ async fn gateway_dns_is_deferred_until_setup_succeeds() {
             throw new Error("stop")
         }
     "#;
-    assert!(Config::load(bad, Some(system)).await.is_err());
+    assert!(Config::load(bad, Some(system), None).await.is_err());
     let mut buf = [0; 2048];
     assert_eq!(
         socket.try_recv_from(&mut buf).unwrap_err().kind(),
@@ -557,7 +570,7 @@ async fn gateway_dns_is_deferred_until_setup_succeeds() {
         }
     };
     let (config, ()) = timeout(Duration::from_secs(3), async {
-        tokio::join!(Config::load(&good, None), answers)
+        tokio::join!(Config::load(&good, None, None), answers)
     })
     .await
     .unwrap();
@@ -594,6 +607,7 @@ async fn dropping_a_route_mid_lookup_releases_resolver_on_shutdown() {
         }
     "#,
         Some(system.clone()),
+        None,
     )
     .await
     .unwrap();

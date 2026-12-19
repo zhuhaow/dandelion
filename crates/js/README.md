@@ -6,8 +6,8 @@ Replace the example gateway and token before use. Keep the file private.
 ## Script contract
 
 Export one default function from a self-contained ES module. The host calls
-it once per client instance with `{ dns, inbound, outbound, reject }`. Return
-an object `{ route }` or `{ route, tryMonitorNetworkChange: true }`.
+it once per client instance with `{ dns, inbound, outbound, geoip, reject }`. Return
+an object with `route` and an optional `tryMonitorNetworkChange` flag.
 The `route(host)` function accepts one normalized host.
 Both functions may be synchronous or async. Pass options
 as plain objects, for example `outbound.direct({ resolver })`. Missing and
@@ -46,8 +46,77 @@ can keep resolver and outbound handles. Return an outbound handle or the
 provided `reject` value. Exceptions, missing returns and other values are
 evaluation errors. The client supplies lowercase ASCII domains without a
 trailing dot, or IP literals without brackets or ports. Keep decisions stable
-across concurrent requests for a host. TUN caches the chosen outbound with
-the fake address.
+across concurrent requests for a host while rule data is unchanged. TUN
+caches the chosen outbound with the fake address. A resource update does
+not flush these mappings.
+
+## GeoIP
+
+Register a country database in `setup`. After setup, the client builds the
+outbounds, prepares the databases and only then returns the configuration.
+The download and each HTTPS redirect use the specified direct or gateway
+outbound without calling `route`. A gateway hostname still needs a resolver
+at startup.
+
+```js
+export default function setup({ dns, inbound, outbound, geoip }) {
+    const resolver = dns.system()
+    const direct = outbound.direct({ resolver })
+    const gateway = outbound.gateway({
+        host: "gateway.example.org", token: "replace-me", resolver,
+    })
+    const country = geoip.country({
+        provider: "db-ip", via: gateway, updateInterval: 86400,
+    })
+    inbound.http("127.0.0.1:8080")
+
+    return {
+        async route(host) {
+            const ips = await resolver.lookup(host)
+            return ips.some(ip => country.lookup(ip) === "CN") ? direct : gateway
+        },
+    }
+}
+```
+
+`lookup(ip)` reads `country.iso_code` synchronously from the loaded MMDB.
+It returns a two-letter country code or `undefined` for a missing entry.
+It throws for invalid IP strings or calls during setup. Use real addresses
+from the resolver. The example chooses direct if any address matches.
+
+Choose one source per handle.
+
+- `geoip.country({ provider: "db-ip", via: gateway })` downloads
+  [DB-IP Country Lite](https://db-ip.com/db/download/ip-to-country-lite).
+  IP geolocation by [DB-IP](https://db-ip.com/), licensed under
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Retain attribution
+  when using this data.
+- `geoip.country({ provider: "maxmind", via: direct, accountId: "12345", licenseKey: "replace-me" })`
+  downloads [MaxMind GeoLite2 Country](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data/).
+  Supply both credentials as strings. Keep the script private.
+- `geoip.open("./data/country.mmdb")` opens a local file. The CLI resolves
+  relative paths from the script's directory. Absolute paths work too.
+  Manage updates for this file yourself.
+
+Register each download provider once and reuse the handle. Set
+`updateInterval` in positive whole seconds (default 604800, seven days).
+The CLI checks for updates while running. New lookups see a verified
+replacement immediately. Existing connections stay open.
+
+Each provider uses one file in the [host cache](../../README.md#client-cli).
+Its modification time records the last successful check. The client keeps
+the ETag in memory and touches the file on HTTP 304. A restart or a new
+download URL may require a full download at the next check.
+Windows loads the database into memory so updates can replace the file.
+Other platforms use memory mapping.
+Never edit or truncate a mapped file in place.
+
+If the cache opens successfully, the client starts immediately, even when
+a check is due. Otherwise the first download must succeed before startup.
+The update interval only schedules checks. Failed updates keep the previous
+data regardless of age and retry after one hour or the configured interval,
+whichever is shorter. Local files opened with `geoip.open` are reloaded
+only when the configuration is reloaded.
 
 ## Embedding
 
@@ -68,10 +137,13 @@ On Linux, `dandelion_client::resolver::linux::snapshot()` also provides a
 `DnsSource` indicating whether the systemd-resolved stub is absent, listed
 alone or mixed with other nameservers. The host owns the restart policy.
 
-1. Call `Config::load(source, system).await` on a Tokio runtime before changing
+1. Call `Config::load(source, system, cache_dir).await` on a Tokio runtime before changing
    DNS. Pass `Some(Rc<Resolver>)` for a platform-provided snapshot, or `None`
    when system DNS is unavailable.
    Ensure DNS servers remain reachable outside the tunnel.
+   Pass `Some(&cache_dir)` for automatic downloads or `None` to disable them.
+   Local files resolve from the process working directory. The SDK never
+   changes it. Scripts can open any MMDB file the host can read.
 2. Validate the requested inbounds against host capabilities. At most one
    TUN is allowed. For each proxy call `proxy.bind().await`. For a TUN use
    `tun.mtu`, `tun.fake_ip.networks()`, `tun.fake_ip.tun_addresses()` and
@@ -79,6 +151,9 @@ alone or mixed with other nameservers. The host owns the restart policy.
    `tun.attach(device)`. The host owns network setup and teardown.
 3. Await `dandelion_client::run_until_shutdown(config.routing, tun, proxies, stop)`
    directly on Tokio with at least one inbound. The client future is `!Send`.
+   Drive `config.resources.run()` alongside the client, e.g. in a
+   `tokio::select!` with the host's stop signal. Drop it on shutdown or
+   restart. It stays pending when no resources need updates.
    Pass a `stop` future that resolves to `()` when the host wants to stop.
    Undo any per-link DNS changes inside that future while the TUN is
    still open. The client cancels active transfers and drops its private
@@ -87,10 +162,10 @@ alone or mixed with other nameservers. The host owns the restart policy.
 
 Use trusted scripts. Each configuration owns a QuickJS runtime with a 16 MiB
 heap limit and a 512 KiB stack budget. A 100 ms interrupt budget per poll
-guards synchronous loops. Configuration loading, including gateway DNS,
-has a 10 s async timeout. Each routing call also has a 10 s timeout.
+guards synchronous loops. JS setup and gateway DNS share a 10 s async
+timeout. Each GeoIP download has a separate 120 s timeout. Each routing call also has a 10 s timeout.
 These are best-effort limits. They do not bound native allocations or provide
 process isolation. Ready microtasks run before a call returns. Await any
 required I/O in the script. Cancellation stops waiting for a result, and pending
 JS work may continue when another call drives the runtime. No module loader,
-filesystem API or independent background event loop is provided.
+general filesystem API or independent background event loop is provided.
