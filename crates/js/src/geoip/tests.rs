@@ -297,10 +297,10 @@ mod gateway {
                     ));
                     assert!(!header.contains("if-none-match"));
                     assert!(header.contains("authorization: Basic NDI6ZHVtbXk="));
-                    stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: https://storage.test/archive?sig=abc\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+                    stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: https://storage.test?sig=abc\r\nContent-Length: 0\r\n\r\n").await.unwrap();
                 } else {
                     assert_eq!(req.addr, TargetAddr::Domain("storage.test".into()));
-                    assert!(header.starts_with("GET /archive?sig=abc HTTP/1.1"));
+                    assert!(header.starts_with("GET /?sig=abc HTTP/1.1"));
                     assert!(!header.to_ascii_lowercase().contains("authorization:"));
                     if header.contains("if-none-match: \"v1\"") {
                         stream

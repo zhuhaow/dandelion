@@ -61,6 +61,20 @@ pub(crate) async fn save(
     }))
 }
 
+pub(crate) fn validate_url(uri: &Uri) -> Result<ServerName<'static>> {
+    let authority = uri.authority().context("missing resource download host")?;
+    let host = authority.host();
+    ensure!(
+        uri.scheme_str() == Some("https")
+            && !host.is_empty()
+            && matches!(authority.as_str().strip_prefix(host), Some("" | ":443")),
+        "expected HTTPS download on port 443 without credentials"
+    );
+    let target = host.trim_matches(['[', ']']);
+    let target = target.strip_suffix('.').unwrap_or(target);
+    Ok(ServerName::try_from(target.to_ascii_lowercase())?)
+}
+
 pub(crate) async fn get(
     outbound: &Outbound,
     tls: &TlsConnector,
@@ -69,23 +83,20 @@ pub(crate) async fn get(
     previous: Option<&Validator>,
 ) -> Result<(Uri, Response<Incoming>)> {
     for _ in 0..=3 {
-        ensure!(
-            uri.scheme_str() == Some("https") && uri.port_u16().unwrap_or(443) == 443,
-            "expected HTTPS download on port 443"
-        );
+        let name = validate_url(&uri)?;
         let host = uri.host().context("missing resource download host")?;
-        let name = ServerName::try_from(host.to_owned())?;
-        let stream = outbound.connect_tcp(host, 443).await?;
+        let stream = outbound.connect_tcp(&name.to_str(), 443).await?;
         let stream = tls.connect(name, stream).await?;
         let (mut sender, driver) = http1::handshake(TokioIo::new(stream)).await?;
         tokio::task::spawn_local(async move {
             let _ = driver.await;
         });
 
+        // Display supplies the leading slash for URLs like https://host?list=a.
         let mut request = Request::get(
             uri.path_and_query()
                 .context("missing download path")?
-                .as_str(),
+                .to_string(),
         )
         .header(header::HOST, host)
         .header(
