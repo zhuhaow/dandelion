@@ -5,7 +5,9 @@ use crate::{
     dns::{DnsServer, Transport, TunDnsHandler},
     fake_ip::FakeIpStore,
     gateway::UdpReply,
-    ip_stack::{Event, IpStack, PacketBatch, StackConfig, TcpStream, UdpDatagram, MAX_BATCH},
+    ip_stack::{
+        Event, IpStack, PacketBatch, PacketView, StackConfig, TcpStream, UdpDatagram, MAX_BATCH,
+    },
     outbound::{Outbound, OutboundId},
     resolver::Resolver,
     routing::{Router, Routing},
@@ -26,9 +28,10 @@ const DNS_TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// addresses, routes and DNS before starting the client.
 #[async_trait::async_trait(?Send)]
 pub trait TunDevice {
-    /// Append at least one packet to an empty batch, or leave it empty at EOF.
-    /// Cancellation must not lose packets. Return as soon as data is available.
-    async fn read_batch(&mut self, input: &mut PacketBatch) -> io::Result<()>;
+    /// Borrow up to [MAX_BATCH] packets from the device, or an empty view at EOF.
+    /// Return as soon as data is available. Keep any excess for the next read.
+    /// Cancelling this future must not lose packets or duplicate pending reads.
+    async fn read_batch(&mut self) -> io::Result<&dyn PacketView>;
 
     /// Write every packet in order, preserving packet boundaries.
     async fn write_batch(&mut self, output: &PacketBatch) -> io::Result<()>;
@@ -62,7 +65,6 @@ impl TunInbound {
         routing: Rc<Routing<R>>,
     ) -> io::Result<()> {
         let mut stack = IpStack::new(self.stack)?;
-        let mut input = PacketBatch::new(MAX_BATCH, self.stack.mtu)?;
         let mut output = PacketBatch::new(MAX_BATCH, self.stack.mtu)?;
         let mut events = Vec::with_capacity(MAX_BATCH);
         let (v4, v6) = self.fake_ip.dns_addresses();
@@ -81,18 +83,23 @@ impl TunInbound {
         let mut deadline = None;
         let mut packets_since_yield = 0;
         loop {
-            input.clear();
+            let mut received = 0;
             let mut needs_poll = false;
             tokio::select! {
-                result = self.device.read_batch(&mut input) => {
-                    result?;
-                    if input.is_empty() {
+                result = self.device.read_batch() => {
+                    let input = result?;
+                    received = input.len();
+                    if received == 0 {
                         return Ok(());
+                    }
+                    if received > MAX_BATCH {
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, "oversized TUN batch"));
                     }
                     // A packet produces at most one immediate reply. The empty
                     // output batch has space for the entire input batch.
-                    let ingress = stack.process_iter(input.iter(), &mut output, &mut events);
-                    debug_assert_eq!(ingress.consumed, input.len());
+                    let packets = (0..received).map(|i| input.packet(i));
+                    let ingress = stack.process_iter(packets, &mut output, &mut events);
+                    debug_assert_eq!(ingress.consumed, received);
                     needs_poll = ingress.needs_poll;
                 }
                 result = flows.udp.recv() => {
@@ -135,7 +142,7 @@ impl TunInbound {
 
             // Ready device I/O may never suspend. Count packets across short
             // reads so UDP workers and DNS tasks can drain their queues.
-            packets_since_yield += (input.len() + output.len()).max(1);
+            packets_since_yield += (received + output.len()).max(1);
             output.clear();
             if packets_since_yield >= MAX_BATCH {
                 packets_since_yield = 0;

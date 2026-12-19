@@ -5,7 +5,7 @@ use crate::platform::{
 };
 use anyhow::{ensure, Context, Result};
 use dandelion_client::{
-    ip_stack::PacketBatch,
+    ip_stack::{PacketBatch, PacketView, MAX_BATCH},
     resolver::{ResolveError, ResolverConfig},
     TunDevice, TunInbound,
 };
@@ -51,6 +51,7 @@ impl Host {
         );
         let (dns4, dns6) = config.fake_ip.dns_addresses();
         let mtu = config.mtu;
+        let input = PacketBatch::new(MAX_BATCH, mtu)?;
         #[cfg(windows)]
         let device = platform::create_device(&config).await?;
         #[cfg(not(windows))]
@@ -71,10 +72,7 @@ impl Host {
         {
             self.adapter = Some(device.clone());
         }
-        Ok(Some(config.attach(Device {
-            device,
-            buffer: vec![0; mtu],
-        })))
+        Ok(Some(config.attach(Device { device, input })))
     }
 
     // DNS is restored while the interface is still alive on every platform.
@@ -170,30 +168,30 @@ struct Device {
     device: std::rc::Rc<AsyncDevice>,
     #[cfg(not(windows))]
     device: AsyncDevice,
-    buffer: Vec<u8>,
+    input: PacketBatch,
 }
 
 #[async_trait::async_trait(?Send)]
 impl TunDevice for Device {
-    async fn read_batch(&mut self, input: &mut PacketBatch) -> io::Result<()> {
+    async fn read_batch(&mut self) -> io::Result<&dyn PacketView> {
+        self.input.clear();
+        let mut slot = self.input.next_slot()?;
         // Wintun poll_recv retains its pending blocking read across select!
         // cancellation instead of interrupting and restarting the worker.
-        #[cfg(windows)]
-        let mut n = std::future::poll_fn(|cx| self.device.poll_recv(cx, &mut self.buffer)).await?;
-        #[cfg(not(windows))]
-        let mut n = self.device.recv(&mut self.buffer).await?;
+        let mut n = std::future::poll_fn(|cx| self.device.poll_recv(cx, slot.buffer())).await?;
         // Never suspend after consuming a packet: select! can cancel this future.
         while n > 0 {
-            input.push(&self.buffer[..n])?;
-            if input.is_full() {
+            slot.commit(n)?;
+            if self.input.is_full() {
                 break;
             }
-            n = match self.device.try_recv(&mut self.buffer) {
+            slot = self.input.next_slot()?;
+            n = match self.device.try_recv(slot.buffer()) {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 result => result?,
             };
         }
-        Ok(())
+        Ok(&self.input)
     }
 
     async fn write_batch(&mut self, output: &PacketBatch) -> io::Result<()> {

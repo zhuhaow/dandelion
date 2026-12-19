@@ -8,7 +8,7 @@ use crate::{
     inbound::HANDSHAKE_TIMEOUT,
     ip_stack::{
         tests::{segment, tcp, udp_packet, Flow},
-        Event, IpStack, PacketBatch, StackConfig, UdpDatagram, MAX_BATCH,
+        Event, IpStack, PacketBatch, PacketView, StackConfig, UdpDatagram, MAX_BATCH,
     },
     outbound::{Direct, Outbound, OutboundId, Outbounds},
     resolver::{Resolver, ResolverConfig},
@@ -275,21 +275,15 @@ async fn socks5_connect_and_rejection() {
 struct Device {
     incoming: mpsc::Receiver<Vec<u8>>,
     outgoing: mpsc::Sender<Vec<u8>>,
+    packets: Vec<Vec<u8>>,
 }
 
 #[async_trait::async_trait(?Send)]
 impl TunDevice for Device {
-    async fn read_batch(&mut self, input: &mut PacketBatch) -> io::Result<()> {
-        if let Some(packet) = self.incoming.recv().await {
-            input.push(&packet)?;
-            while !input.is_full() {
-                let Ok(packet) = self.incoming.try_recv() else {
-                    break;
-                };
-                input.push(&packet)?;
-            }
-        }
-        Ok(())
+    async fn read_batch(&mut self) -> io::Result<&dyn PacketView> {
+        self.packets.clear();
+        self.incoming.recv_many(&mut self.packets, MAX_BATCH).await;
+        Ok(&self.packets)
     }
 
     async fn write_batch(&mut self, output: &PacketBatch) -> io::Result<()> {
@@ -301,6 +295,36 @@ impl TunDevice for Device {
         }
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn tun_borrows_device_packets_across_batch_boundaries() {
+    let (tx, incoming) = mpsc::channel(MAX_BATCH + 1);
+    let (outgoing, _) = mpsc::channel(1);
+    let mut device = Device {
+        incoming,
+        outgoing,
+        packets: Vec::new(),
+    };
+    tokio::select! {
+        biased;
+        _ = device.read_batch() => panic!("empty input should wait"),
+        _ = std::future::ready(()) => {}
+    }
+    let first = vec![1; 128];
+    let address = first.as_ptr();
+    tx.try_send(first).unwrap();
+    for i in 1..=MAX_BATCH {
+        tx.try_send(vec![i as u8]).unwrap();
+    }
+    drop(tx);
+    let view = device.read_batch().await.unwrap();
+    assert_eq!(view.len(), MAX_BATCH);
+    assert_eq!(view.packet(0).as_ptr(), address);
+    let tail = device.read_batch().await.unwrap();
+    assert_eq!(tail.len(), 1);
+    assert_eq!(tail.packet(0), &[MAX_BATCH as u8]);
+    assert!(device.read_batch().await.unwrap().is_empty());
 }
 
 struct Host {
@@ -329,7 +353,12 @@ fn tun(ipv6: bool) -> (TunInbound, Host) {
             dst: (v4, 53).into(),
         }
     };
-    let inbound = TunInbound::new(Device { incoming, outgoing }, store, resolver());
+    let device = Device {
+        incoming,
+        outgoing,
+        packets: Vec::with_capacity(MAX_BATCH),
+    };
+    let inbound = TunInbound::new(device, store, resolver());
     (inbound, Host { tx, rx, flow })
 }
 
