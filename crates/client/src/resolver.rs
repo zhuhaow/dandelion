@@ -25,6 +25,8 @@ pub mod apple;
 pub mod linux;
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+pub mod windows;
 
 #[derive(Clone)]
 pub struct ResolverConfig {
@@ -45,7 +47,11 @@ impl ResolverConfig {
         {
             apple::snapshot()
         }
-        #[cfg(not(any(target_os = "linux", target_os = "ios", target_os = "macos")))]
+        #[cfg(windows)]
+        {
+            windows::snapshot()?.resolver_config()
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "ios", target_os = "macos", windows)))]
         {
             Err("system DNS discovery is unsupported on this platform".into())
         }

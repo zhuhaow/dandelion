@@ -206,8 +206,9 @@ outside Xcode for iOS, set `IPHONEOS_DEPLOYMENT_TARGET` to the host app's
 deployment target so Rust and the native libraries agree on the minimum version.
 
 Call `dandelion_client::resolver::Resolver::from_system_config()` before
-changing DNS. The SDK reads Linux upstreams or uses `libresolv` on macOS and
-iOS. It returns an error on unsupported platforms or when no usable server
+changing DNS. The SDK reads Linux upstreams, uses `libresolv` on macOS and
+iOS, and reads DNS from the IPv4 and IPv6 default interfaces using Windows
+IP Helper. It returns an error on unsupported platforms or when no usable server
 is available. The snapshot omits split DNS and encrypted DNS settings.
 
 Hosts that need to check upstream addresses before building a resolver can
