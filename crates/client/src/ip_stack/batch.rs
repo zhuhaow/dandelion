@@ -2,6 +2,28 @@ use std::io;
 
 const ALIGNMENT: usize = 16;
 
+/// A borrowed batch of complete IP packets. The device owns the backing storage.
+pub trait PacketView {
+    fn len(&self) -> usize;
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Return the packet at `index`, which must be less than [Self::len].
+    fn packet(&self, index: usize) -> &[u8];
+}
+
+impl<T: AsRef<[u8]>> PacketView for Vec<T> {
+    fn len(&self) -> usize {
+        self.len()
+    }
+
+    fn packet(&self, index: usize) -> &[u8] {
+        self[index].as_ref()
+    }
+}
+
 /// Fixed-capacity storage for one TUN packet batch. Packets occupy contiguous
 /// 16-byte-aligned slots, with their actual lengths stored separately.
 pub struct PacketBatch {
@@ -11,6 +33,37 @@ pub struct PacketBatch {
     stride: usize,
     mtu: usize,
     count: usize,
+}
+
+impl PacketView for PacketBatch {
+    fn len(&self) -> usize {
+        self.count
+    }
+
+    fn packet(&self, index: usize) -> &[u8] {
+        let len = self.lengths[..self.count][index] as usize;
+        let start = self.offset + index * self.stride;
+        &self.storage[start..start + len]
+    }
+}
+
+/// A pending read. Dropping the slot without committing it leaves the batch unchanged.
+pub struct PacketSlot<'a>(&'a mut PacketBatch);
+
+impl PacketSlot<'_> {
+    /// Receive directly into this MTU-sized buffer.
+    pub fn buffer(&mut self) -> &mut [u8] {
+        self.0.next_buffer()
+    }
+
+    /// Publish exactly the bytes written by a successful read.
+    pub fn commit(self, len: usize) -> io::Result<()> {
+        if len == 0 || len > self.0.mtu {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.0.publish(len);
+        Ok(())
+    }
 }
 
 impl PacketBatch {
@@ -79,10 +132,15 @@ impl PacketBatch {
 
     /// Borrow packets in transmission order, excluding slot padding.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &[u8]> {
-        self.storage[self.offset..]
-            .chunks_exact(self.stride)
-            .zip(&self.lengths[..self.count])
-            .map(|(slot, &len)| &slot[..usize::from(len)])
+        (0..self.count).map(|i| self.packet(i))
+    }
+
+    /// Reserve the next free slot, or return `WouldBlock` if the batch is full.
+    pub fn next_slot(&mut self) -> io::Result<PacketSlot<'_>> {
+        if self.is_full() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(PacketSlot(self))
     }
 
     /// Append one complete IP packet from a device.
@@ -97,14 +155,20 @@ impl PacketBatch {
         Ok(())
     }
 
-    // Callers validate space and length before handing the slot to an encoder.
-    pub(super) fn push_with<R>(&mut self, len: usize, encode: impl FnOnce(&mut [u8]) -> R) -> R {
+    fn next_buffer(&mut self) -> &mut [u8] {
         let start = self.offset + self.count * self.stride;
-        let packet = &mut self.storage[start..start + self.mtu];
-        // Publish the slot only after the encoder returns successfully.
-        let result = encode(&mut packet[..len]);
+        &mut self.storage[start..start + self.mtu]
+    }
+
+    fn publish(&mut self, len: usize) {
         self.lengths[self.count] = len as u16;
         self.count += 1;
+    }
+
+    // Callers validate space and length before handing the slot to an encoder.
+    pub(super) fn push_with<R>(&mut self, len: usize, encode: impl FnOnce(&mut [u8]) -> R) -> R {
+        let result = encode(&mut self.next_buffer()[..len]);
+        self.publish(len);
         result
     }
 }

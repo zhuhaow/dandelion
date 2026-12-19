@@ -18,7 +18,7 @@ mod device;
 mod packet;
 mod tcp;
 
-pub use batch::PacketBatch;
+pub use batch::{PacketBatch, PacketSlot, PacketView};
 use device::IpDevice;
 use packet::Input;
 pub use packet::UdpDatagram;

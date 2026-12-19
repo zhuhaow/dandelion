@@ -621,6 +621,34 @@ async fn cancelled_wait_preserves_notifications_and_queued_events() {
 }
 
 #[test]
+fn receive_slot_publishes_only_committed_bytes() {
+    let mut batch = PacketBatch::new(2, 1500).unwrap();
+    batch.push(b"first").unwrap();
+    let address = {
+        // Simulate a cancelled read into the last slot.
+        let mut slot = batch.next_slot().unwrap();
+        assert_eq!(slot.buffer().len(), 1500);
+        slot.buffer().fill(0xaa);
+        slot.buffer().as_ptr()
+    };
+    for len in [0, 1501] {
+        assert_eq!(
+            batch.next_slot().unwrap().commit(len).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    assert!(batch.iter().eq([b"first"]));
+    let mut slot = batch.next_slot().unwrap();
+    slot.buffer()[..2].copy_from_slice(b"ok");
+    slot.commit(2).unwrap();
+    assert!(matches!(batch.next_slot(), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+    let view: &dyn PacketView = &batch;
+    assert_eq!(view.len(), 2);
+    assert_eq!(view.packet(1).as_ptr(), address);
+    assert_eq!(view.packet(1), b"ok");
+}
+
+#[test]
 fn batch_reuses_slots_and_hides_stale_bytes() {
     assert!(PacketBatch::new(0, 1500).is_err());
     assert!(PacketBatch::new(1, 1279).is_err());
