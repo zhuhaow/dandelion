@@ -54,6 +54,23 @@ sudo target/release/dandelion -c ~/config.mjs
 and platform checks run when the client starts. For proxy-only use on
 unprivileged ports, omit `sudo`.
 
+For [IP country rules](crates/js/README.md#geoip), use
+`geoip.open("./data/country.mmdb")` or an absolute path. The CLI changes
+its working directory to the script's directory before setup. Only
+automatic downloads use the cache, shared across scripts for the same user.
+Running the CLI with `sudo` uses root's own cache, even when `sudo` preserves
+your home directory.
+
+| Platform | Default cache directory |
+| --- | --- |
+| Linux | `$XDG_CACHE_HOME/dandelion` or `~/.cache/dandelion` |
+| Linux (root) | `/var/cache/dandelion` |
+| macOS | `~/Library/Caches/Dandelion` |
+| macOS (root) | `/var/root/Library/Caches/Dandelion` |
+| Windows | `%LOCALAPPDATA%\Dandelion\Cache` |
+| Docker | `/var/cache/dandelion` |
+| Snap | `$SNAP_USER_COMMON/cache` (including root), falling back to `$SNAP_COMMON/cache` |
+
 Linux TUN requires `/dev/net/tun` and `CAP_NET_ADMIN`. Linux installs
 connected routes for the two Fake IP prefixes. On macOS, run as root
 to create a `utun` device. The CLI adds missing IPv4 and IPv6 prefix
@@ -130,6 +147,13 @@ docker run --rm --user "$(id -u):$(id -g)" \
   -p 127.0.0.1:8080:8080/tcp -p 127.0.0.1:1080:1080/tcp \
   ghcr.io/zhuhaow/dandelion:edge
 ```
+
+The default image user can download GeoIP data without a mount. To keep
+downloads across container replacements or run downloads with a custom
+`--user`, create a directory writable by that user and add
+`-v "$HOME/.cache/dandelion:/var/cache/dandelion"` before the image name.
+For local files, mount the directory containing `config.mjs` and the databases
+read-only at `/etc/dandelion` in place of the single-file mount.
 
 For a TUN in the container's network namespace, keep `inbound.tun(...)`
 and replace the user option with `--user 0:0 --cap-add NET_ADMIN --device /dev/net/tun`.
