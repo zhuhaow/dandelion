@@ -1,6 +1,7 @@
 //! Host-based routing shared by DNS and local proxies.
 
 use crate::outbound::{Outbound, OutboundId, Outbounds};
+use std::rc::Rc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
@@ -13,7 +14,8 @@ pub enum Route {
 /// (`Example.COM.` becomes `example.com`) and format IP literals with
 /// [`std::net::IpAddr`] (`2001:db8::1`). Omit IPv6 brackets and ports.
 ///
-/// A host's route should stay stable for the lifetime of the client.
+/// Keep decisions stable while the policy data is unchanged. Refreshing a
+/// resource affects future evaluations, not existing TCP connections.
 /// A policy may cache decisions internally. Release cache borrows before
 /// awaiting a lookup so concurrent requests can still evaluate the policy.
 #[allow(async_fn_in_trait)] // Rules may borrow single-threaded script state.
@@ -46,12 +48,15 @@ pub enum RouteError<E> {
 /// One policy and its fixed outbound table, shared by all inbounds of one client.
 pub struct Routing<R> {
     pub(crate) router: R,
-    outbounds: Outbounds,
+    outbounds: Rc<Outbounds>,
 }
 
 impl<R: Router> Routing<R> {
-    pub fn new(router: R, outbounds: Outbounds) -> Self {
-        Self { router, outbounds }
+    pub fn new(router: R, outbounds: impl Into<Rc<Outbounds>>) -> Self {
+        Self {
+            router,
+            outbounds: outbounds.into(),
+        }
     }
 
     /// Resolve the policy once. TUN DNS stores the ID alongside the fake IP.

@@ -4,19 +4,11 @@ mod socks5;
 
 use super::HANDSHAKE_TIMEOUT;
 use crate::{
-    outbound::Outbound,
+    outbound::Remote,
     routing::{normalize_domain, RouteError, Router, Routing},
 };
-use dandelion_core::{
-    tcp::{connect_happy_eyeballs, DEFAULT_CONNECT_DELAY},
-    wire::TargetAddr,
-};
 use std::{io, net::IpAddr, rc::Rc, time::Duration};
-use tokio::{
-    io::{AsyncRead, AsyncWrite},
-    net::{TcpListener, TcpStream},
-    task::JoinSet,
-};
+use tokio::{net::TcpListener, task::JoinSet};
 
 /// Unauthenticated proxy. The host should normally bind it to loopback.
 pub struct ProxyInbound {
@@ -119,38 +111,10 @@ async fn connect<R: Router>(
         RouteError::Rejected => ConnectError::Rejected,
         _ => ConnectError::Failed,
     })?;
-    match outbound {
-        Outbound::Direct(direct) => {
-            let stream = if let Some(ip) = ip {
-                TcpStream::connect((ip, port)).await
-            } else {
-                let ips = direct
-                    .resolver
-                    .lookup_ip(&host)
-                    .await
-                    .map_err(|_| ConnectError::Failed)?;
-                connect_happy_eyeballs(ips, port, DEFAULT_CONNECT_DELAY).await
-            }
-            .map_err(|_| ConnectError::Failed)?;
-            Ok(Box::new(stream))
-        }
-        Outbound::Gateway(gateway) => {
-            let addr = match ip {
-                Some(IpAddr::V4(ip)) => TargetAddr::Ipv4(ip),
-                Some(IpAddr::V6(ip)) => TargetAddr::Ipv6(ip),
-                None => TargetAddr::Domain(host.into()),
-            };
-            let mut stream = gateway
-                .open_tcp(addr, port)
-                .await
-                .map_err(|_| ConnectError::Failed)?;
-            stream
-                .wait_connected()
-                .await
-                .map_err(|_| ConnectError::Failed)?;
-            Ok(Box::new(stream))
-        }
-    }
+    outbound
+        .connect_tcp(&host, port)
+        .await
+        .map_err(|_| ConnectError::Failed)
 }
 
 // A vanished peer affects one connection. Resource pressure needs a delay
@@ -192,10 +156,6 @@ enum ConnectError {
     Rejected,
     Failed,
 }
-
-trait Duplex: AsyncRead + AsyncWrite + Unpin {}
-impl<T: AsyncRead + AsyncWrite + Unpin> Duplex for T {}
-type Remote = Box<dyn Duplex>;
 
 #[cfg(test)]
 mod tests {
