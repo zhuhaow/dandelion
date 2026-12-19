@@ -38,6 +38,12 @@ jobs:
       - name: Client utun routes, DNS and relaunch
         if: runner.os == 'macOS'
         run: sudo -n python3 apps/client/tests/cli.py target/debug/dandelion --tun
+      - name: Client Wintun routes, DNS and relaunch
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python .github/scripts/install-wintun.py amd64 target/debug
+          python apps/client/tests/cli.py target/debug/dandelion --tun
 
   build_binaries:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

@@ -1,4 +1,4 @@
-"""Run the CLI on loopback. --tun needs an empty Linux netns or a macOS runner."""
+"""--tun requires an empty Linux netns or an elevated macOS/Windows runner."""
 
 from contextlib import contextmanager
 import http.client
@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import struct
 import subprocess
@@ -14,9 +15,10 @@ import tempfile
 import time
 
 
-# Keep the macOS test routes narrow. Never change the host's DNS settings.
+# Keep routes narrow outside a netns. Never change the host's DNS settings.
 MACOS = sys.platform == "darwin"
-V4 = ipaddress.ip_network("198.19.253.0/28" if MACOS else "198.18.0.0/15")
+WINDOWS = os.name == "nt"
+V4 = ipaddress.ip_network("198.18.0.0/15" if sys.platform == "linux" else "198.19.253.0/28")
 V6 = ipaddress.ip_network("fd42:da7e:11::/64")
 
 
@@ -25,7 +27,7 @@ def running_client(binary, config):
     log = config.with_suffix(".log")
 
     def wait_for(message, count=1):
-        deadline = time.monotonic() + 12
+        deadline = time.monotonic() + (45 if WINDOWS else 12)
         while time.monotonic() < deadline and client.poll() is None:
             if log.read_text(encoding="utf-8", errors="replace").count(message) >= count:
                 return
@@ -33,17 +35,20 @@ def running_client(binary, config):
         raise RuntimeError(f"expected {message!r} {count} time(s)")
 
     with log.open("w") as output:
-        client = subprocess.Popen([binary, "-c", config], stderr=output)
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP if WINDOWS else 0
+        client = subprocess.Popen([binary, "-c", config], stderr=output, creationflags=flags)
     try:
         wait_for("client running")
-        if MACOS:
+        if MACOS or WINDOWS:
             wait_for("monitoring primary network interfaces")
         yield wait_for
         assert client.poll() is None, "client exited before shutdown"
-        client.terminate()
+        if WINDOWS:
+            client.send_signal(signal.CTRL_BREAK_EVENT)
+        else:
+            client.terminate()
         status = client.wait(timeout=10)
-        if os.name != "nt":
-            assert status == 0, status
+        assert status == 0, status
     finally:
         if client.poll() is None:
             client.kill()
@@ -152,6 +157,34 @@ def check_macos_tun(binary, config):
             raise RuntimeError(f"{interface} or its test routes remained after shutdown")
 
 
+def windows_routes():
+    # Connecting a UDP socket selects a source address without sending data.
+    for network, family in [(V4, socket.AF_INET), (V6, socket.AF_INET6)]:
+        for offset in (2, 4):
+            with socket.socket(family, socket.SOCK_DGRAM) as sock:
+                try:
+                    sock.connect((str(network[offset]), 53))
+                except OSError:
+                    yield None  # The runner may have no IPv6 default route.
+                else:
+                    yield ipaddress.ip_address(sock.getsockname()[0])
+
+
+def check_windows_tun(binary, config):
+    expected = [V4[1], V4[1], V6[1], V6[1]]
+    original = list(windows_routes())
+    assert original != expected
+    for label in (b"before", b"after"):
+        with running_client(binary, config):
+            assert list(windows_routes()) == expected
+            check_dns(label)
+        deadline = time.monotonic() + 10
+        while list(windows_routes()) != original:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Wintun routes remained after shutdown")
+            time.sleep(0.1)
+
+
 def ip(*args):
     return subprocess.check_output(["ip", *args], timeout=5)
 
@@ -178,8 +211,14 @@ def check_linux_tun(binary, config, proxy):
 def main():
     tun = "--tun" in sys.argv
     binary = sys.argv[1]
-    if os.name == "nt" and not binary.lower().endswith(".exe"):
-        binary += ".exe"
+    if WINDOWS:
+        import ctypes
+        # A headless runner needs a console to send Ctrl+Break to the child group.
+        kernel = ctypes.windll.kernel32
+        if not kernel.GetConsoleCP() and not kernel.AllocConsole():
+            raise ctypes.WinError()
+        if not binary.lower().endswith(".exe"):
+            binary += ".exe"
     if tun and sys.platform == "linux":
         # An empty namespace can include dormant kernel tunnel devices.
         links = json.loads(ip("-j", "link", "show"))
@@ -209,7 +248,7 @@ def main():
                 }});
                 return {{
                     route: host => local.contains(host) ? direct : gateway,
-                    tryMonitorNetworkChange: {str(tun or MACOS).lower()},
+                    tryMonitorNetworkChange: {str(tun or MACOS or WINDOWS).lower()},
                 }};
             }};
         """, encoding="utf-8")
@@ -218,10 +257,12 @@ def main():
                 check_proxy(proxy)
         elif MACOS:
             check_macos_tun(binary, config)
+        elif WINDOWS:
+            check_windows_tun(binary, config)
         elif sys.platform == "linux":
             check_linux_tun(binary, config, proxy)
         else:
-            sys.exit("TUN tests require Linux or macOS")
+            sys.exit("TUN tests require Linux, macOS or Windows")
 
 
 if __name__ == "__main__":

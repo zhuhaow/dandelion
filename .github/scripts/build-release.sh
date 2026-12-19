@@ -39,6 +39,16 @@ package_binary() (
     mkdir -p "$stage/$name/check"
     cp "target/$target/release/$binary" LICENCE "$stage/$name/"
     cp "$3" "$stage/$name/$example"
+    files=("$binary" "$example" LICENCE)
+    if [[ $name == dandelion && $ext == .exe ]]; then
+        case "$target" in
+            x86_64-*) arch=amd64 ;;
+            aarch64-*) arch=arm64 ;;
+            *) echo "Unsupported Wintun target $target" >&2; exit 1 ;;
+        esac
+        python .github/scripts/install-wintun.py "$arch" "$stage/$name"
+        files+=(wintun.dll WINTUN-LICENSE.txt)
+    fi
     cd "$stage/$name"
     # Docker extracts these files as root and runs the binary as nonroot.
     chmod 755 "$binary"
@@ -62,16 +72,16 @@ package_binary() (
     esac
 
     if [[ $package == *.zip ]]; then
-        python -m zipfile -c "$output" "$binary" "$example" LICENCE
+        python -m zipfile -c "$output" "${files[@]}"
         python -m zipfile -e "$output" check
     else
-        COPYFILE_DISABLE=1 tar -czf "$output" "$binary" "$example" LICENCE
+        COPYFILE_DISABLE=1 tar -czf "$output" "${files[@]}"
         tar -xzf "$output" -C check
     fi
 
     # Smoke-test the files extracted from the actual download.
     cd check
-    test -s LICENCE
+    for file in "${files[@]}"; do test -s "$file"; done
     version=$("./$binary" --version)
     echo "$version"
     [[ ${version%$'\r'} == "$name $DANDELION_VERSION" ]]
