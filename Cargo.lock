@@ -614,6 +614,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "ipnet",
  "maxminddb",
  "rcgen",
  "rquickjs",

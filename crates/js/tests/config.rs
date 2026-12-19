@@ -195,6 +195,127 @@ async fn async_setup_lookup_and_route() {
 }
 
 #[tokio::test]
+async fn cidr_matches_literals_and_resolver_results() {
+    let config = load(
+        r#"
+        export default ({cidr, dns, outbound, reject}) => {
+            const direct = outbound.direct()
+            const resolver = dns.system()
+            const local = cidr("::1/128")
+            const ranges = cidr([
+                "2001:db8::/32", "10.1.0.0/16", "10.0.0.0/8", "10.0.0.0/8",
+                "192.0.2.129/25", "203.0.113.9/32",
+                "172.16.1.0/24", "172.16.2.0/24", "255.255.255.254/32",
+            ])
+            return {async route(host) {
+                if (host === "localhost") {
+                    const ips = await resolver.lookup(host)
+                    return ips.some(ip => local.contains(ip)) ? direct : reject
+                }
+                return ranges.contains(host) || local.contains(host) ? direct : reject
+            }}
+        }
+        "#,
+    )
+    .await;
+    for host in [
+        "10.0.0.0",
+        "10.255.255.255",
+        "172.16.1.255",
+        "172.16.2.0",
+        "192.0.2.128",
+        "192.0.2.255",
+        "203.0.113.9",
+        "255.255.255.254",
+        "2001:db8:ffff::1",
+        "::1",
+        "localhost",
+    ] {
+        assert!(config.routing.route(host).await.is_ok(), "{host}");
+    }
+    for host in [
+        "9.255.255.255",
+        "11.0.0.0",
+        "172.16.3.0",
+        "192.0.2.127",
+        "192.0.3.0",
+        "203.0.113.10",
+        "255.255.255.255",
+        "2001:db9::",
+        "::2",
+        "[::1]",
+        "10.0.0.1:80",
+        "10.example.org",
+    ] {
+        assert!(
+            matches!(config.routing.route(host).await, Err(RouteError::Rejected)),
+            "{host}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cidr_default_routes_keep_address_families_separate() {
+    let config = load(
+        r#"
+        export default ({cidr, outbound, reject}) => {
+            const v4 = cidr("0.0.0.0/0")
+            const v6 = cidr("::/0")
+            const direct = outbound.direct()
+            return {route(host) {
+                const ipv6 = host.includes(":")
+                return v6.contains(host) === ipv6 && v4.contains(host) !== ipv6 ? direct : reject
+            }}
+        }
+    "#,
+    )
+    .await;
+    for host in [
+        "0.0.0.0",
+        "255.255.255.255",
+        "::",
+        "::ffff:10.0.0.1",
+        "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+    ] {
+        assert!(config.routing.route(host).await.is_ok(), "{host}");
+    }
+}
+
+#[tokio::test]
+async fn invalid_cidr_fails_during_setup() {
+    for input in [
+        "",
+        "[]",
+        "[, '10.0.0.0/8']",
+        "undefined",
+        "null",
+        "42",
+        "'10.0.0.1'",
+        "'::/129'",
+        "'10.0.0.0/33'",
+        "['10.0.0.0/8', null]",
+        "'::/0', '::/0'",
+    ] {
+        let script = format!(
+            "export default ({{cidr,reject}}) => {{ cidr({input}); return {{route: () => reject}} }}"
+        );
+        assert!(Config::load(&script, None, None).await.is_err(), "{input}");
+    }
+
+    let script = r#"export default ({cidr, reject}) => {
+        const entries = ["10.0.0.0/8", "bad"]
+        Object.defineProperty(entries, 2, {get() { throw Error("read past invalid CIDR") }})
+        cidr(entries)
+        return {route: () => reject}
+    }"#;
+    let err = Config::load(script, None, None).await.err().unwrap();
+    assert!(
+        format!("{err:#}").contains("invalid CIDR at index 1"),
+        "{err:#}"
+    );
+}
+
+#[tokio::test]
 async fn invalid_setup_fails_before_startup() {
     for body in [
         "return () => reject",
@@ -261,7 +382,7 @@ async fn invalid_setup_fails_before_startup() {
 async fn closed_registration_and_invalid_decisions_are_evaluation_errors() {
     let config = load(
         r#"
-        export default ({dns, inbound, outbound, reject}) => {
+        export default ({cidr, dns, inbound, outbound, reject}) => {
             const direct = outbound.direct()
             async function route(host) {
                 switch (host) {
@@ -273,6 +394,7 @@ async fn closed_registration_and_invalid_decisions_are_evaluation_errors() {
                     case 'late': return outbound.direct()
                     case 'listen': return inbound.tun()
                     case 'dns': return dns.system()
+                    case 'cidr': cidr("::/0"); return direct
                     case 'error': throw new Error('oops')
                 }
             }
@@ -282,7 +404,7 @@ async fn closed_registration_and_invalid_decisions_are_evaluation_errors() {
     )
     .await;
     for host in [
-        "null", "number", "object", "late", "listen", "dns", "error", "missing",
+        "null", "number", "object", "late", "listen", "dns", "cidr", "error", "missing",
     ] {
         assert!(
             matches!(

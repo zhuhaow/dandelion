@@ -24,6 +24,7 @@ http = "1.6.0"
 http-body-util = "0.1.5"
 hyper = "1.13.1"
 hyper-util = "0.1.22"
+ipnet = "2.12.3"
 libc = "0.2.191"
 lru = "0.19.2"
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }

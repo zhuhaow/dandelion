@@ -1,5 +1,5 @@
-//! Native functions for the single setup call. Resolver, GeoIP and
-//! route choices need to remain usable after the registration table is removed.
+//! Native functions for the single setup call. Handles captured by route
+//! remain usable after the registration table is removed.
 use crate::{
     setup::{Gateway, Registration, Setup},
     ProxyConfig, TunConfig,
@@ -12,6 +12,7 @@ use dandelion_client::{
     resolver::{Resolver, ResolverConfig},
 };
 use dandelion_core::auth::ClientAuth;
+use ipnet::IpNet;
 use rquickjs::{
     class::Trace,
     prelude::{Exhaustive, Func, Opt},
@@ -85,6 +86,7 @@ pub(super) fn create<'js>(ctx: &Ctx<'js>, system: Option<Rc<Resolver>>) -> Resul
     geoip.set("open", Func::from(open_geoip))?;
 
     let api = Object::new(ctx.clone())?;
+    api.set("cidr", Func::from(cidr))?;
     api.set("geoip", geoip)?;
     api.set("dns", dns)?;
     api.set("inbound", inbound)?;
@@ -131,6 +133,54 @@ fn udp_dns(ctx: Ctx, options: Object, _: Exhaustive) -> Result<JsResolver> {
         .map_err(|e| Exception::throw_message(&ctx, &e.to_string()))?;
     Ok(JsResolver {
         inner: Rc::new(inner),
+    })
+}
+
+#[derive(Trace, JsLifetime)]
+#[rquickjs::class]
+struct Cidr {
+    #[qjs(skip_trace)]
+    networks: Vec<IpNet>,
+}
+
+#[rquickjs::methods]
+impl Cidr {
+    fn contains(&self, host: String, _end: Exhaustive) -> bool {
+        let Ok(ip) = host.parse::<IpAddr>() else {
+            return false;
+        };
+        // Aggregation produces sorted, disjoint networks. Only the last
+        // network starting at or before this address can contain it.
+        let end = self.networks.partition_point(|net| net.network() <= ip);
+        self.networks[..end]
+            .last()
+            .is_some_and(|net| net.contains(&ip))
+    }
+}
+
+fn cidr<'js>(ctx: Ctx<'js>, value: Value<'js>, _: Exhaustive) -> Result<Cidr> {
+    setup(&ctx)?;
+    let parse = |entry: Value<'js>, index: Option<usize>| {
+        let invalid = || match index {
+            Some(i) => Exception::throw_type(&ctx, &format!("invalid CIDR at index {i}")),
+            None => Exception::throw_type(&ctx, "invalid CIDR"),
+        };
+        let text = entry.as_string().ok_or_else(invalid)?.to_string()?;
+        text.parse::<IpNet>().map_err(|_| invalid())
+    };
+    let mut networks = Vec::new();
+    if let Some(entries) = value.as_array() {
+        for (index, entry) in entries.iter::<Value>().enumerate() {
+            networks.push(parse(entry?, Some(index))?);
+        }
+    } else {
+        networks.push(parse(value, None)?);
+    }
+    if networks.is_empty() {
+        return Err(Exception::throw_type(&ctx, "expected at least one CIDR"));
+    }
+    Ok(Cidr {
+        networks: IpNet::aggregate(&networks),
     })
 }
 

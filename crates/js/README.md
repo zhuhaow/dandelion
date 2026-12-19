@@ -6,7 +6,7 @@ Replace the example gateway and token before use. Keep the file private.
 ## Script contract
 
 Export one default function from a self-contained ES module. The host calls
-it once per client instance with `{ dns, inbound, outbound, geoip, reject }`. Return
+it once per client instance with `{ cidr, dns, inbound, outbound, geoip, reject }`. Return
 an object with `route` and an optional `tryMonitorNetworkChange` flag.
 The `route(host)` function accepts one normalized host.
 Both functions may be synchronous or async. Pass options
@@ -49,6 +49,35 @@ trailing dot, or IP literals without brackets or ports. Keep decisions stable
 across concurrent requests for a host while rule data is unchanged. TUN
 caches the chosen outbound with the fake address. A resource update does
 not flush these mappings.
+
+## CIDR
+
+Create a matcher during setup from a CIDR string or a nonempty array of
+IPv4 and IPv6 CIDRs. Invalid entries fail setup. Host bits are masked, so
+`192.0.2.129/25` matches the same addresses as `192.0.2.128/25`. Use `/32`
+or `/128` for a single address.
+
+The matcher stores merged networks in Rust. It releases its reference to the
+input array after parsing. Large inline lists still count against QuickJS's
+16 MiB heap limit because the module can retain string literals.
+
+`contains(host)` is synchronous and returns false for domains and other
+non-IP strings. IPv4 and IPv6 match separately. To check a domain's addresses,
+resolve it explicitly and choose whether any or all addresses must match.
+
+```js
+const local = cidr(["127.0.0.0/8", "::1/128"])
+const corporate = cidr("10.0.0.0/8")
+
+async function route(host) {
+    if (host === "localhost" || local.contains(host)) return direct
+    if (host.endsWith(".corp.example")) {
+        const ips = await resolver.lookup(host)
+        if (ips.some(ip => corporate.contains(ip))) return direct
+    }
+    return gateway
+}
+```
 
 ## GeoIP
 

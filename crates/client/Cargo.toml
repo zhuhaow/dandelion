@@ -17,7 +17,7 @@ http-body-util.workspace = true
 hyper = { workspace = true, features = ["http1", "server", "client"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 indexmap = "2.15.0"
-ipnet = "2.12.3"
+ipnet.workspace = true
 lru.workspace = true
 rustls.workspace = true
 smoltcp = { version = "0.14", default-features = false, features = ["std", "async", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp", "auto-icmp-echo-reply"] }
