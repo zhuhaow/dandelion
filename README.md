@@ -54,8 +54,9 @@ sudo target/release/dandelion -c ~/config.mjs
 and platform checks run when the client starts. For proxy-only use on
 unprivileged ports, omit `sudo`.
 
-For [IP country rules](crates/js/README.md#geoip), use
-`geoip.open("./data/country.mmdb")` or an absolute path. The CLI changes
+Load [IP lists](crates/js/README.md#ip-lists) with `ipList.open("./data/ips.txt")`
+and [country databases](crates/js/README.md#geoip) with
+`geoip.open("./data/country.mmdb")`. Absolute paths work too. The CLI changes
 its working directory to the script's directory before setup. Only
 automatic downloads use the cache, shared across scripts for the same user.
 Running the CLI with `sudo` uses root's own cache, even when `sudo` preserves
@@ -148,11 +149,11 @@ docker run --rm --user "$(id -u):$(id -g)" \
   ghcr.io/zhuhaow/dandelion:edge
 ```
 
-The default image user can download GeoIP data without a mount. To keep
+The default image user can download IP lists and GeoIP data without a mount. To keep
 downloads across container replacements or run downloads with a custom
 `--user`, create a directory writable by that user and add
 `-v "$HOME/.cache/dandelion:/var/cache/dandelion"` before the image name.
-For local files, mount the directory containing `config.mjs` and the databases
+For local files, mount the directory containing `config.mjs`, lists and databases
 read-only at `/etc/dandelion` in place of the single-file mount.
 
 For a TUN in the container's network namespace, keep `inbound.tun(...)`

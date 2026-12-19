@@ -11,12 +11,14 @@ base64.workspace = true
 bytes.workspace = true
 dandelion-client.workspace = true
 dandelion-core.workspace = true
+encoding_rs = "0.8"
 flate2 = "1.1"
 http-body-util.workspace = true
 http.workspace = true
 hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 ipnet.workspace = true
+ring = "0.17"
 rquickjs = { version = "0.15.0", features = ["futures", "macro"] }
 rustls-platform-verifier.workspace = true
 rustls.workspace = true

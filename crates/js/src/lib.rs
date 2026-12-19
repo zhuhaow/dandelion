@@ -3,6 +3,7 @@
 
 mod api;
 mod geoip;
+mod ip_list;
 mod resource;
 mod runtime;
 mod setup;
@@ -90,6 +91,9 @@ impl Config {
         let outbounds = Rc::new(outbounds);
         resources
             .prepare(setup.databases.into_inner(), cache_dir, &outbounds, &ids)
+            .await?;
+        resources
+            .prepare(setup.ip_lists.into_inner(), cache_dir, &outbounds, &ids)
             .await?;
         let router = JsRouter {
             handler,

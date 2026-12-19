@@ -201,10 +201,10 @@ async fn cidr_matches_literals_and_resolver_results() {
         export default ({cidr, dns, outbound, reject}) => {
             const direct = outbound.direct()
             const resolver = dns.system()
-            const local = cidr("::1/128")
+            const local = cidr("::1")
             const ranges = cidr([
                 "2001:db8::/32", "10.1.0.0/16", "10.0.0.0/8", "10.0.0.0/8",
-                "192.0.2.129/25", "203.0.113.9/32",
+                "192.0.2.129/25", "203.0.113.9", "fd00::42",
                 "172.16.1.0/24", "172.16.2.0/24", "255.255.255.254/32",
             ])
             return {async route(host) {
@@ -228,6 +228,7 @@ async fn cidr_matches_literals_and_resolver_results() {
         "203.0.113.9",
         "255.255.255.254",
         "2001:db8:ffff::1",
+        "fd00::42",
         "::1",
         "localhost",
     ] {
@@ -242,6 +243,7 @@ async fn cidr_matches_literals_and_resolver_results() {
         "203.0.113.10",
         "255.255.255.255",
         "2001:db9::",
+        "fd00::43",
         "::2",
         "[::1]",
         "10.0.0.1:80",
@@ -290,7 +292,9 @@ async fn invalid_cidr_fails_during_setup() {
         "undefined",
         "null",
         "42",
-        "'10.0.0.1'",
+        "'10.0.0.256'",
+        "'10.0.0.1:80'",
+        "'[::1]'",
         "'::/129'",
         "'10.0.0.0/33'",
         "['10.0.0.0/8', null]",
@@ -310,7 +314,7 @@ async fn invalid_cidr_fails_during_setup() {
     }"#;
     let err = Config::load(script, None, None).await.err().unwrap();
     assert!(
-        format!("{err:#}").contains("invalid CIDR at index 1"),
+        format!("{err:#}").contains("invalid IP or CIDR at index 1"),
         "{err:#}"
     );
 }

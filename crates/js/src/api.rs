@@ -1,6 +1,7 @@
 //! Native functions for the single setup call. Handles captured by route
 //! remain usable after the registration table is removed.
 use crate::{
+    ip_list::Networks,
     resource::{self, Handle, Resource, Source},
     setup::{Gateway, Registration, Setup},
     ProxyConfig, TunConfig,
@@ -13,7 +14,6 @@ use dandelion_client::{
     resolver::{Resolver, ResolverConfig},
 };
 use dandelion_core::auth::ClientAuth;
-use ipnet::IpNet;
 use rquickjs::{
     class::Trace,
     prelude::{Exhaustive, Func, Opt},
@@ -87,7 +87,12 @@ pub(super) fn create<'js>(ctx: &Ctx<'js>, system: Option<Rc<Resolver>>) -> Resul
     geoip.set("country", Func::from(country))?;
     geoip.set("open", Func::from(open_geoip))?;
 
+    let ip_list = Object::new(ctx.clone())?;
+    ip_list.set("open", Func::from(open_ip_list))?;
+    ip_list.set("download", Func::from(download_ip_list))?;
+
     let api = Object::new(ctx.clone())?;
+    api.set("ipList", ip_list)?;
     api.set("cidr", Func::from(cidr))?;
     api.set("geoip", geoip)?;
     api.set("dns", dns)?;
@@ -142,48 +147,62 @@ fn udp_dns(ctx: Ctx, options: Object, _: Exhaustive) -> Result<JsResolver> {
 #[rquickjs::class]
 struct Cidr {
     #[qjs(skip_trace)]
-    networks: Vec<IpNet>,
+    networks: Handle<Networks>,
 }
 
 #[rquickjs::methods]
 impl Cidr {
-    fn contains(&self, host: String, _end: Exhaustive) -> bool {
-        let Ok(ip) = host.parse::<IpAddr>() else {
-            return false;
-        };
-        // Aggregation produces sorted, disjoint networks. Only the last
-        // network starting at or before this address can contain it.
-        let end = self.networks.partition_point(|net| net.network() <= ip);
-        self.networks[..end]
-            .last()
-            .is_some_and(|net| net.contains(&ip))
+    fn contains(&self, ctx: Ctx<'_>, host: String, _end: Exhaustive) -> Result<bool> {
+        let current = self.networks.borrow();
+        let nets = current
+            .as_ref()
+            .ok_or_else(|| Exception::throw_message(&ctx, "IP list unavailable during setup"))?;
+        Ok(host.parse::<IpAddr>().is_ok_and(|ip| nets.contains(ip)))
     }
 }
 
 fn cidr<'js>(ctx: Ctx<'js>, value: Value<'js>, _: Exhaustive) -> Result<Cidr> {
     setup(&ctx)?;
-    let parse = |entry: Value<'js>, index: Option<usize>| {
+    let mut networks = Networks::default();
+    let mut add = |entry: Value<'js>, index: Option<usize>| {
         let invalid = || match index {
-            Some(i) => Exception::throw_type(&ctx, &format!("invalid CIDR at index {i}")),
-            None => Exception::throw_type(&ctx, "invalid CIDR"),
+            Some(i) => Exception::throw_type(&ctx, &format!("invalid IP or CIDR at index {i}")),
+            None => Exception::throw_type(&ctx, "invalid IP or CIDR"),
         };
         let text = entry.as_string().ok_or_else(invalid)?.to_string()?;
-        text.parse::<IpNet>().map_err(|_| invalid())
+        networks.push(&text).ok_or_else(invalid)
     };
-    let mut networks = Vec::new();
     if let Some(entries) = value.as_array() {
         for (index, entry) in entries.iter::<Value>().enumerate() {
-            networks.push(parse(entry?, Some(index))?);
+            add(entry?, Some(index))?;
         }
     } else {
-        networks.push(parse(value, None)?);
+        add(value, None)?;
     }
-    if networks.is_empty() {
-        return Err(Exception::throw_type(&ctx, "expected at least one CIDR"));
-    }
+    let networks = networks
+        .finish()
+        .ok_or_else(|| Exception::throw_type(&ctx, "expected at least one IP or CIDR"))?;
     Ok(Cidr {
-        networks: IpNet::aggregate(&networks),
+        networks: Rc::new(RefCell::new(Some(networks))),
     })
+}
+
+fn open_ip_list(ctx: Ctx, file: String, _: Exhaustive) -> Result<Cidr> {
+    let state = setup(&ctx)?;
+    if file.is_empty() || file.contains('\0') {
+        return Err(Exception::throw_type(&ctx, "expected an IP list path"));
+    }
+    let networks = register_resource(&state.ip_lists, Source::Local(file));
+    Ok(Cidr { networks })
+}
+
+fn download_ip_list(ctx: Ctx, options: Object, _: Exhaustive) -> Result<Cidr> {
+    let state = setup(&ctx)?;
+    check_keys(&options, &["url", "via", "updateInterval"])?;
+    let provider = crate::ip_list::Provider::new(&options.get::<_, String>("url")?)
+        .map_err(|_| Exception::throw_type(&ctx, "expected an HTTPS IP list URL on port 443"))?;
+    let networks = register_download(&options, &state.ip_lists, provider)?;
+    Ok(Cidr { networks })
 }
 
 #[derive(Trace, JsLifetime)]

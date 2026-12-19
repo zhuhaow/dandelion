@@ -195,10 +195,12 @@ def main():
         config = Path(directory) / "test.mjs"
         if not tun:
             check_local_geoip(binary, config)
+        (config.parent / "local.txt").write_bytes(b"127.0.0.1\t::1\r\n")
         config.write_text(f"""
-            export default ({{ dns, inbound, outbound }}) => {{
+            export default ({{ dns, inbound, outbound, ipList }}) => {{
                 const resolver = dns.udp({{ servers: ["192.0.2.53"] }});
                 const direct = outbound.direct({{ resolver }});
+                const local = ipList.open("./local.txt");
                 const gateway = outbound.gateway({{ host: "192.0.2.1", token: "test-token" }});
                 inbound.http("127.0.0.1:{proxy[1]}");
                 if ({str(tun).lower()}) inbound.tun({{
@@ -206,7 +208,7 @@ def main():
                     fakeIp: {{ ipv4: "{V4}", ipv6: "{V6}", capacity: 8 }},
                 }});
                 return {{
-                    route: host => host.endsWith(".test") ? gateway : direct,
+                    route: host => local.contains(host) ? direct : gateway,
                     tryMonitorNetworkChange: {str(tun or MACOS).lower()},
                 }};
             }};

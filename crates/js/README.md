@@ -6,7 +6,7 @@ Replace the example gateway and token before use. Keep the file private.
 ## Script contract
 
 Export one default function from a self-contained ES module. The host calls
-it once per client instance with `{ cidr, dns, inbound, outbound, geoip, reject }`. Return
+it once per client instance with `{ cidr, dns, geoip, inbound, ipList, outbound, reject }`. Return
 an object with `route` and an optional `tryMonitorNetworkChange` flag.
 The `route(host)` function accepts one normalized host.
 Both functions may be synchronous or async. Pass options
@@ -52,21 +52,22 @@ not flush these mappings.
 
 ## CIDR
 
-Create a matcher during setup from a CIDR string or a nonempty array of
-IPv4 and IPv6 CIDRs. Invalid entries fail setup. Host bits are masked, so
-`192.0.2.129/25` matches the same addresses as `192.0.2.128/25`. Use `/32`
-or `/128` for a single address.
+Create a matcher during setup from one string or a nonempty array of
+strings. Mix IPv4 and IPv6 addresses and CIDRs. A bare IP matches exactly
+one address, equivalent to `/32` or `/128`. Invalid entries fail setup.
+Host bits are masked, so `192.0.2.129/25` and `192.0.2.128/25` match the same range.
 
 The matcher stores merged networks in Rust. It releases its reference to the
 input array after parsing. Large inline lists still count against QuickJS's
-16 MiB heap limit because the module can retain string literals.
+16 MiB heap limit because the module can retain string literals. For large
+lists, use [IP lists](#ip-lists) to load the data directly into Rust.
 
 `contains(host)` is synchronous and returns false for domains and other
 non-IP strings. IPv4 and IPv6 match separately. To check a domain's addresses,
 resolve it explicitly and choose whether any or all addresses must match.
 
 ```js
-const local = cidr(["127.0.0.0/8", "::1/128"])
+const local = cidr(["127.0.0.0/8", "::1"])
 const corporate = cidr("10.0.0.0/8")
 
 async function route(host) {
@@ -78,6 +79,51 @@ async function route(host) {
     return gateway
 }
 ```
+
+## IP lists
+
+Register a text file with `ipList.open(path)` or a remote list with
+`ipList.download({ url, via, updateInterval })`. Both expose the same
+synchronous `contains(host)` as `cidr`. File and download handles become
+usable after setup. Local files load once per configuration, relative to
+the script directory in the CLI.
+
+```js
+export default function setup({ ipList, inbound, outbound, reject }) {
+    const direct = outbound.direct()
+    const local = ipList.open("./data/local.txt")
+    const blocked = ipList.download({
+        url: "https://lists.example.org/blocked.txt",
+        via: direct,
+        updateInterval: 86400,
+    })
+    inbound.http("127.0.0.1:8080")
+    return {
+        route(host) {
+            if (local.contains(host)) return direct
+            return blocked.contains(host) ? reject : direct
+        },
+    }
+}
+```
+
+Use UTF-8 (with or without a BOM) or UTF-16 LE/BE with a BOM. Separate entries
+with whitespace (including spaces, tabs, LF, CRLF and CR), commas or semicolons.
+Blank lines are ignored. A `#` starts a comment through the end of the line.
+
+```text
+# Mix addresses and networks
+127.0.0.1, ::1
+10.0.0.0/8    fd00::/8   # internal
+192.0.2.1;192.0.2.2
+```
+
+Use an HTTPS URL on port 443 without embedded credentials. The selected
+outbound handles downloads and absolute HTTPS redirects without calling `route`. Downloads
+are limited to 32 MiB. Each distinct URL, including its query string, has a
+separate cache file. Register a URL once and reuse the returned matcher.
+An empty list or a malformed entry invalidates the whole file. A failed
+refresh keeps the previous matcher and cache.
 
 ## GeoIP
 
@@ -127,7 +173,14 @@ Choose one source per handle.
   relative paths from the script's directory. Absolute paths work too.
   Manage updates for this file yourself.
 
-Register each download provider once and reuse the handle. Set
+Register each download provider once and reuse the handle.
+Windows loads the database into memory so updates can replace the file.
+Other platforms use memory mapping.
+Never edit or truncate a mapped file in place.
+
+## Resource updates
+
+IP lists and GeoIP databases share the same update policy. Set
 `updateInterval` in positive whole seconds (default 604800, seven days).
 The CLI checks for updates while running. New lookups see a verified
 replacement immediately. Existing connections stay open.
@@ -136,15 +189,12 @@ Each provider uses one file in the [host cache](../../README.md#client-cli).
 Its modification time records the last successful check. The client keeps
 the ETag in memory and touches the file on HTTP 304. A restart or a new
 download URL may require a full download at the next check.
-Windows loads the database into memory so updates can replace the file.
-Other platforms use memory mapping.
-Never edit or truncate a mapped file in place.
 
 If the cache opens successfully, the client starts immediately, even when
 a check is due. Otherwise the first download must succeed before startup.
 The update interval only schedules checks. Failed updates keep the previous
 data regardless of age and retry after one hour or the configured interval,
-whichever is shorter. Local files opened with `geoip.open` are reloaded
+whichever is shorter. Local files opened with `geoip.open` or `ipList.open` are reloaded
 only when the configuration is reloaded.
 
 ## Embedding
@@ -172,7 +222,7 @@ alone or mixed with other nameservers. The host owns the restart policy.
    Ensure DNS servers remain reachable outside the tunnel.
    Pass `Some(&cache_dir)` for automatic downloads or `None` to disable them.
    Local files resolve from the process working directory. The SDK never
-   changes it. Scripts can open any MMDB file the host can read.
+   changes it. Scripts can open IP lists and MMDB files the host can read.
 2. Validate the requested inbounds against host capabilities. At most one
    TUN is allowed. For each proxy call `proxy.bind().await`. For a TUN use
    `tun.mtu`, `tun.fake_ip.networks()`, `tun.fake_ip.tun_addresses()` and
@@ -192,7 +242,7 @@ alone or mixed with other nameservers. The host owns the restart policy.
 Use trusted scripts. Each configuration owns a QuickJS runtime with a 16 MiB
 heap limit and a 512 KiB stack budget. A 100 ms interrupt budget per poll
 guards synchronous loops. JS setup and gateway DNS share a 10 s async
-timeout. Each GeoIP download has a separate 120 s timeout. Each routing call also has a 10 s timeout.
+timeout. Each resource download has a separate 120 s timeout. Each routing call also has a 10 s timeout.
 These are best-effort limits. They do not bound native allocations or provide
 process isolation. Ready microtasks run before a call returns. Await any
 required I/O in the script. Cancellation stops waiting for a result, and pending

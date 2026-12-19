@@ -1,7 +1,7 @@
 export default function setup({ cidr, dns, inbound, outbound, reject }) {
     const resolver = dns.system()
     const direct = outbound.direct({ resolver })
-    const loopback = cidr(["127.0.0.0/8", "::1/128"])
+    const loopback = cidr(["127.0.0.0/8", "::1"])
     const corporate = cidr("10.0.0.0/8")
     const gateway = outbound.gateway({
         host: "gateway.example.org",
