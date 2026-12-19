@@ -112,7 +112,7 @@ async fn manual_tun_dns_allows_explicit_upstreams_on_start_and_restart() {
         .unwrap();
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[tokio::test]
 async fn rejects_default_routes_before_creating_a_tun() {
     for prefix in [r#"ipv4: "0.0.0.0/0""#, r#"ipv6: "::/0""#] {

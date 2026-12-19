@@ -39,7 +39,7 @@ impl Settings {
         Ok(config)
     }
 
-    pub async fn install(&mut self, device: &AsyncDevice, dns: Ipv4Addr) -> Result<()> {
+    pub async fn install(&mut self, device: &AsyncDevice, (dns, _): crate::TunDns) -> Result<()> {
         let name = device.name()?;
         let key = CFString::new(&format!("State:/Network/Service/Dandelion-{name}/DNS"));
         let store = SCDynamicStoreBuilder::new("Dandelion TUN DNS")

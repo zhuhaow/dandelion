@@ -4,7 +4,7 @@ use dandelion_client::resolver::{
     linux::{self, DnsSource},
     ResolveError, ResolverConfig,
 };
-use std::{net::Ipv4Addr, time::Duration};
+use std::time::Duration;
 use tokio::time::timeout;
 use tracing::info;
 use tun_rs::AsyncDevice;
@@ -35,7 +35,7 @@ impl Settings {
         Ok(snapshot.config)
     }
 
-    pub async fn install(&mut self, device: &AsyncDevice, dns: Ipv4Addr) -> Result<()> {
+    pub async fn install(&mut self, device: &AsyncDevice, (dns, _): crate::TunDns) -> Result<()> {
         ensure!(
             self.can_setup_dns,
             "requires 127.0.0.53 as the only nameserver in /etc/resolv.conf and usable systemd-resolved upstreams"

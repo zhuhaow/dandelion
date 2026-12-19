@@ -1,8 +1,9 @@
 //! Desktop host for a single JS configuration. Platform policy lives here.
 #[cfg_attr(target_os = "linux", path = "linux/mod.rs")]
 #[cfg_attr(target_os = "macos", path = "macos/mod.rs")]
+#[cfg_attr(windows, path = "windows/mod.rs")]
 mod platform;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod tun;
 
 use anyhow::{ensure, Context, Result};
@@ -110,16 +111,18 @@ fn cache_dir_for(
 }
 
 async fn stop_signal() -> Result<()> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
-        use signal::unix::{signal, SignalKind};
-        let mut terminate = signal(SignalKind::terminate())?;
+        #[cfg(unix)]
+        let mut terminate = signal::unix::signal(signal::unix::SignalKind::terminate())?;
+        #[cfg(windows)]
+        let mut terminate = signal::windows::ctrl_break()?;
         tokio::select! {
             _ = terminate.recv() => return Ok(()),
             result = signal::ctrl_c() => result?,
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     signal::ctrl_c().await?;
     Ok(())
 }
@@ -230,16 +233,21 @@ async fn run(source: &str) -> Result<()> {
         let mut network_changed = false;
         let mut stopped = Ok(());
         info!("client running");
-        run_until_shutdown(client.routing, client.tun, client.proxies, async {
+        let result = run_until_shutdown(client.routing, client.tun, client.proxies, async {
             tokio::select! {
                 biased;
                 result = &mut stop => stopped = result,
                 result = client.resources.run() => stopped = result,
                 () = host.wait_for_change() => network_changed = true,
             }
+            #[cfg(not(windows))]
             host.shutdown().await;
         })
-        .await?;
+        .await;
+        // Windows retains the adapter until the SDK has stopped polling it.
+        #[cfg(windows)]
+        host.shutdown().await;
+        result?;
         if !network_changed {
             return stopped;
         }

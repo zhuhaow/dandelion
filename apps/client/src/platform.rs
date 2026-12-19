@@ -25,7 +25,7 @@ impl Host {
         }
         ensure!(
             tun.is_none(),
-            "this CLI currently supports TUN only on Linux and macOS"
+            "this CLI currently supports TUN only on Linux, macOS and Windows"
         );
         Ok(None)
     }

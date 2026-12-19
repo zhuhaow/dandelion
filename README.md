@@ -12,7 +12,7 @@ HTTP/2 (TLS over TCP).
 | [crates/core](crates/core) | `dandelion-core` | Wire protocol, authentication and shared transports |
 | [crates/client](crates/client) | `dandelion-client` | Client SDK with TUN, HTTP and SOCKS5 inbounds, DNS and routing |
 | [crates/js](crates/js) | `dandelion-js` | QuickJS bindings for client configuration and routing |
-| [apps/client](apps/client) | `dandelion` | Client CLI with HTTP, SOCKS5 and Linux/macOS TUN support |
+| [apps/client](apps/client) | `dandelion` | Client CLI with HTTP, SOCKS5 and TUN on Linux, macOS and Windows |
 | [apps/gateway](apps/gateway) | `dandelion-gateway` | Gateway executable, TLS management and optional reverse proxy |
 
 The [client integration guide](crates/js/README.md) and
@@ -76,6 +76,18 @@ Linux TUN requires `/dev/net/tun` and `CAP_NET_ADMIN`. Linux installs
 connected routes for the two Fake IP prefixes. On macOS, run as root
 to create a `utun` device. The CLI adds missing IPv4 and IPv6 prefix
 routes and checks that both use the new device before registering DNS.
+
+On Windows 10 (version 2004 or later) or Windows 11, extract the full
+client ZIP into a trusted directory. Run `.\dandelion.exe -c .\config.mjs`
+from an elevated terminal for TUN. The client loads `wintun.dll` only
+from beside the executable. The ZIP includes the matching [Wintun
+0.14.1](https://www.wintun.net/) DLL and `WINTUN-LICENSE.txt`. For a
+source build, copy the DLL for your executable's architecture there yourself.
+Proxy-only use and `--check` need neither Wintun nor elevation.
+Wintun installs its driver as needed. The CLI checks the connected routes
+to both TUN DNS addresses before configuring DNS. Ctrl+C or Ctrl+Break
+closes the adapter and leaves the driver installed.
+
 Choose prefixes that do not overlap your networks. The CLI leaves the
 default route, firewall and IP forwarding settings alone.
 
@@ -84,8 +96,11 @@ script on each startup or restart. On Linux the SDK reads
 non-loopback upstreams from `/etc/resolv.conf`. If that file lists the
 systemd-resolved stub at `127.0.0.53`, only the upstreams in
 `/run/systemd/resolve/resolv.conf` are eligible. macOS uses `libresolv`.
-These snapshots do not preserve split DNS. If no snapshot is available
-(including on Windows), replace `dns.system()` in the example with
+On Windows the SDK uses IP Helper to find the IPv4 and IPv6 default
+interfaces with the lowest combined route and interface metrics. It takes
+plain DNS servers from these interfaces, skipping local stubs and scoped
+IPv6 addresses. These snapshots do not preserve split or encrypted DNS.
+If no snapshot is available, replace `dns.system()` in the example with
 `dns.udp({ servers: ["192.0.2.1"] })` using a reachable upstream address.
 Avoid local stubs that forward back to the TUN. On restart the CLI withholds
 the entire system DNS snapshot if any server matches a previous TUN DNS
@@ -118,6 +133,11 @@ the user stops the client.
   To test routing without switching system DNS, leave `trySetupDNS` off
   and query the logged address directly, e.g. `dig @198.18.0.2 example.org`.
 
+  On Windows the CLI sets IPv4 and IPv6 DNS on the Wintun adapter and
+  gives it interface metric 1. Windows can still query other adapters.
+  The CLI clears its DNS settings before closing Wintun on stop or restart.
+  It leaves the DNS settings of physical adapters unchanged.
+
   If setup is skipped or fails, use either logged TUN DNS address manually
   while the interface is running and restore the previous settings on exit.
   Applications that bypass this DNS can bypass domain routing.
@@ -126,7 +146,9 @@ the user stops the client.
   rtnetlink and compares the lowest-metric non-source-specific IPv4 and
   IPv6 defaults in the main table, their gateways and stable addresses.
   On macOS it watches the primary services, interfaces, routers, IPv4
-  addresses and IPv6 /64 prefixes via SystemConfiguration. Both platforms
+  addresses and IPv6 /64 prefixes via SystemConfiguration. On Windows,
+  IP Helper notifications trigger a comparison of the default interfaces,
+  next hops, IPv4 addresses and IPv6 /64 prefixes. All three platforms
   coalesce notifications for one second. DNS-only changes and
   policy routing are outside this check. On a change, active connections
   close and the CLI reruns the original script with fresh DNS and Fake IP

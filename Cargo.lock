@@ -513,6 +513,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tun-rs",
+ "windows-sys 0.101.0",
  "zbus",
 ]
 

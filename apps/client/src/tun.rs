@@ -19,6 +19,8 @@ use tun_rs::AsyncDevice;
 pub struct Host {
     monitor: Option<Monitor>,
     dns: dns::Settings,
+    #[cfg(windows)]
+    adapter: Option<std::rc::Rc<AsyncDevice>>,
 }
 
 impl Host {
@@ -49,11 +51,14 @@ impl Host {
         );
         let (dns4, dns6) = config.fake_ip.dns_addresses();
         let mtu = config.mtu;
+        #[cfg(windows)]
+        let device = platform::create_device(&config).await?;
+        #[cfg(not(windows))]
         let device = platform::create_device(&config)?;
         let name = device.name()?;
         info!(%name, mtu, %net4, %net6, %dns4, %dns6, "TUN ready for Fake IP prefixes");
         if config.try_setup_dns {
-            if let Err(error) = self.dns.install(&device, dns4).await {
+            if let Err(error) = self.dns.install(&device, (dns4, dns6)).await {
                 warn!(
                     error = %format_args!("{error:#}"),
                     "automatic DNS setup unavailable, manually set DNS to {dns4} or {dns6} while {name} is running"
@@ -62,15 +67,23 @@ impl Host {
         } else {
             info!("automatic DNS setup disabled, use {dns4} or {dns6} for manual DNS while {name} is running");
         }
+        #[cfg(windows)]
+        {
+            self.adapter = Some(device.clone());
+        }
         Ok(Some(config.attach(Device {
             device,
             buffer: vec![0; mtu],
         })))
     }
 
-    // The SDK still owns a live TUN while its shutdown future runs.
+    // DNS is restored while the interface is still alive on every platform.
     pub async fn shutdown(&mut self) {
         self.dns.shutdown().await;
+        #[cfg(windows)]
+        if let Some(device) = self.adapter.take() {
+            platform::close_device(device).await;
+        }
     }
 
     pub async fn wait_for_change(&mut self) {
@@ -153,6 +166,9 @@ impl Monitor {
 }
 
 struct Device {
+    #[cfg(windows)]
+    device: std::rc::Rc<AsyncDevice>,
+    #[cfg(not(windows))]
     device: AsyncDevice,
     buffer: Vec<u8>,
 }
@@ -160,6 +176,11 @@ struct Device {
 #[async_trait::async_trait(?Send)]
 impl TunDevice for Device {
     async fn read_batch(&mut self, input: &mut PacketBatch) -> io::Result<()> {
+        // Wintun poll_recv retains its pending blocking read across select!
+        // cancellation instead of interrupting and restarting the worker.
+        #[cfg(windows)]
+        let mut n = std::future::poll_fn(|cx| self.device.poll_recv(cx, &mut self.buffer)).await?;
+        #[cfg(not(windows))]
         let mut n = self.device.recv(&mut self.buffer).await?;
         // Never suspend after consuming a packet: select! can cancel this future.
         while n > 0 {
