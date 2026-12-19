@@ -88,14 +88,9 @@ impl Config {
 
         let mut resources = ResourceManager::default();
         let outbounds = Rc::new(outbounds);
-        geoip::prepare(
-            setup.databases.into_inner(),
-            cache_dir,
-            &outbounds,
-            &ids,
-            &mut resources,
-        )
-        .await?;
+        resources
+            .prepare(setup.databases.into_inner(), cache_dir, &outbounds, &ids)
+            .await?;
         let router = JsRouter {
             handler,
             runtime,

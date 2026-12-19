@@ -5,7 +5,7 @@ use flate2::{write::GzEncoder, Compression};
 use std::{
     fs,
     io::{Seek, Write},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 use tempfile::tempdir;
 

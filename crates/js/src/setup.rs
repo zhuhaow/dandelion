@@ -32,7 +32,7 @@ pub(super) struct Setup {
     system: Option<Rc<Resolver>>,
     pub used_system_dns: Cell<bool>,
     outbounds: RefCell<Vec<Registration>>,
-    pub databases: RefCell<Vec<crate::geoip::Registration>>,
+    pub databases: RefCell<Vec<crate::resource::Registration<crate::geoip::Provider>>>,
     pub tun: OnceCell<TunConfig>,
     pub proxies: RefCell<Vec<ProxyConfig>>,
 }

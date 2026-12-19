@@ -1,6 +1,7 @@
 //! Native functions for the single setup call. Handles captured by route
 //! remain usable after the registration table is removed.
 use crate::{
+    resource::{self, Handle, Resource, Source},
     setup::{Gateway, Registration, Setup},
     ProxyConfig, TunConfig,
 };
@@ -21,6 +22,7 @@ use rquickjs::{
 };
 use rustls::pki_types::ServerName;
 use std::{
+    cell::RefCell,
     net::{IpAddr, SocketAddr},
     rc::Rc,
     time::Duration,
@@ -203,16 +205,16 @@ impl Country {
     }
 }
 
-fn register_country(state: &Setup, source: crate::geoip::Source) -> Country {
-    let database = crate::geoip::Database::default();
-    state
-        .databases
-        .borrow_mut()
-        .push(crate::geoip::Registration {
-            source,
-            database: database.clone(),
-        });
-    Country { database }
+fn register_resource<R: Resource>(
+    entries: &RefCell<Vec<resource::Registration<R>>>,
+    source: Source<R>,
+) -> Handle<R::Data> {
+    let current = Handle::default();
+    entries.borrow_mut().push(resource::Registration {
+        current: current.clone(),
+        source,
+    });
+    current
 }
 
 fn open_geoip(ctx: Ctx, file: String, _: Exhaustive) -> Result<Country> {
@@ -220,11 +222,14 @@ fn open_geoip(ctx: Ctx, file: String, _: Exhaustive) -> Result<Country> {
     if !file.ends_with(".mmdb") || file.contains('\0') {
         return Err(Exception::throw_type(&ctx, "expected an MMDB path"));
     }
-    Ok(register_country(&state, crate::geoip::Source::Local(file)))
+    let current = register_resource(&state.databases, Source::Local(file));
+    Ok(Country {
+        database: crate::geoip::Database(current),
+    })
 }
 
 fn country(ctx: Ctx, options: Object, _: Exhaustive) -> Result<Country> {
-    use crate::geoip::{Provider, Source};
+    use crate::geoip::Provider;
     let state = setup(&ctx)?;
     let provider = match options.get::<_, String>("provider")?.as_str() {
         "db-ip" => {
@@ -259,31 +264,43 @@ fn country(ctx: Ctx, options: Object, _: Exhaustive) -> Result<Country> {
             ))
         }
     };
+    let current = register_download(&options, &state.databases, provider)?;
+    Ok(Country {
+        database: crate::geoip::Database(current),
+    })
+}
+
+fn register_download<R: Resource>(
+    options: &Object,
+    entries: &RefCell<Vec<resource::Registration<R>>>,
+    provider: R,
+) -> Result<Handle<R::Data>> {
+    let ctx = options.ctx();
     let via = options
         .get::<_, Class<Choice>>("via")?
         .borrow()
         .index
-        .ok_or_else(|| Exception::throw_type(&ctx, "expected a download outbound"))?;
-    let seconds = number(&options, "updateInterval", 7 * 86400)?;
+        .ok_or_else(|| Exception::throw_type(ctx, "expected a download outbound"))?;
+    let seconds = number(options, "updateInterval", 7 * 86400)?;
     if seconds == 0 {
         return Err(Exception::throw_range(
-            &ctx,
+            ctx,
             "updateInterval must be positive",
         ));
     }
     let interval = Duration::from_secs(seconds.into());
-    if state.databases.borrow().iter().any(|entry| {
+    if entries.borrow().iter().any(|entry| {
         matches!(&entry.source,
             Source::Download {provider: other, ..} if other.filename() == provider.filename()
         )
     }) {
         return Err(Exception::throw_type(
-            &ctx,
-            "reuse the existing GeoIP provider handle",
+            ctx,
+            "reuse the existing resource handle",
         ));
     }
-    Ok(register_country(
-        &state,
+    Ok(register_resource(
+        entries,
         Source::Download {
             provider,
             via,

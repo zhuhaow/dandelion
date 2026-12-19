@@ -28,7 +28,11 @@ struct Text {
 impl Resource for Text {
     type Data = String;
 
-    fn open(&self, path: &Path) -> Result<String> {
+    fn filename(&self) -> &str {
+        "data"
+    }
+
+    fn open_local(path: &Path) -> Result<String> {
         let data = fs::read_to_string(path)?;
         ensure!(!data.is_empty(), "empty resource");
         Ok(data)

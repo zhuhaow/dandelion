@@ -34,7 +34,57 @@ pub struct ResourceManager {
     tasks: JoinSet<()>,
 }
 
+pub(crate) enum Source<R> {
+    Local(String),
+    Download {
+        provider: R,
+        via: usize,
+        interval: Duration,
+    },
+}
+
+pub(crate) type Handle<T> = Rc<RefCell<Option<T>>>;
+
+pub(crate) struct Registration<R: Resource> {
+    pub current: Handle<R::Data>,
+    pub source: Source<R>,
+}
+
 impl ResourceManager {
+    pub(crate) async fn prepare<R: Resource>(
+        &mut self,
+        entries: Vec<Registration<R>>,
+        cache_dir: Option<&Path>,
+        outbounds: &Rc<Outbounds>,
+        ids: &[OutboundId],
+    ) -> Result<()> {
+        for Registration { current, source } in entries {
+            match source {
+                Source::Local(path) => {
+                    let data = tokio::task::spawn_blocking(move || R::open_local(Path::new(&path)))
+                        .await??;
+                    current.replace(Some(data));
+                }
+                Source::Download {
+                    provider,
+                    via,
+                    interval,
+                } => {
+                    let name = provider.filename().to_owned();
+                    let path = cache_dir
+                        .filter(|dir| !dir.as_os_str().is_empty())
+                        .context("resource downloads require a cache directory")?
+                        .join(&name);
+                    let entry = Managed::new(provider, current, path, ids[via], interval);
+                    self.register(entry, outbounds.clone())
+                        .await
+                        .with_context(|| format!("preparing {name}"))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub async fn run(mut self) -> Result<()> {
         if self.tasks.is_empty() {
             return pending().await;
@@ -60,7 +110,12 @@ impl ResourceManager {
 pub(crate) trait Resource: Send + Sync + 'static {
     type Data: Send + 'static;
 
-    fn open(&self, path: &Path) -> Result<Self::Data>;
+    fn filename(&self) -> &str;
+    fn open_local(path: &Path) -> Result<Self::Data>;
+
+    fn open(&self, path: &Path) -> Result<Self::Data> {
+        Self::open_local(path)
+    }
 
     async fn fetch(
         &self,
@@ -74,7 +129,7 @@ pub(crate) trait Resource: Send + Sync + 'static {
 
 pub(crate) struct Managed<R: Resource> {
     source: Arc<R>,
-    current: Rc<RefCell<Option<R::Data>>>,
+    current: Handle<R::Data>,
     path: PathBuf,
     via: OutboundId,
     interval: Duration,
@@ -84,7 +139,7 @@ pub(crate) struct Managed<R: Resource> {
 impl<R: Resource> Managed<R> {
     pub fn new(
         source: R,
-        current: Rc<RefCell<Option<R::Data>>>,
+        current: Handle<R::Data>,
         path: PathBuf,
         via: OutboundId,
         interval: Duration,
@@ -101,7 +156,9 @@ impl<R: Resource> Managed<R> {
 
     async fn prepare(&mut self, outbounds: &Outbounds) -> Result<Instant> {
         if self.path.try_exists()? {
-            match self.source.open(&self.path) {
+            let source = self.source.clone();
+            let path = self.path.clone();
+            match tokio::task::spawn_blocking(move || source.open(&path)).await? {
                 Ok(data) => {
                     self.current.replace(Some(data));
                     let age = fs::metadata(&self.path)?
