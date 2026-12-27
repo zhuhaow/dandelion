@@ -30,7 +30,7 @@ tokio-rustls.workspace = true
 tracing.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-maxminddb = "0.33"
+maxminddb = "0.34"
 
 [target.'cfg(not(windows))'.dependencies]
 maxminddb = { version = "0.33", features = ["mmap"] }
